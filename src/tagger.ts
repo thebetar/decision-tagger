@@ -19,10 +19,10 @@ export interface TagResult {
   applied: boolean; // probability >= threshold
 }
 
-export interface TagOptions {
+export interface TaggerOptions {
   model?: string;
-  threshold?: number;
   host?: string;
+  threshold?: number;
   maxChars?: number; // cut the text to this many characters (small models have short contexts)
   client?: Pick<Ollama, 'systemone'>; // tests pass a fake client here
 }
@@ -90,24 +90,40 @@ export function readAnswers(response: SystemOneResponse, keys: Map<string, strin
   return results;
 }
 
-// Returns every tag with its probability, highest first. `tags` is a tags map,
-// or just a list of names (for example built at runtime).
-export async function tag(text: string, tags: Tags | string[], options: TagOptions = {}): Promise<TagResult[]> {
-  const model = options.model ?? DEFAULT_MODEL;
-  const threshold = options.threshold ?? DEFAULT_THRESHOLD;
-  const client = options.client ?? new Ollama({ host: options.host ?? ollamaHost() });
+// A decision model in Ollama that tags text.
+export class DecisionTagger {
+  readonly model: string;
+  readonly threshold: number;
+  readonly maxChars: number | undefined;
+  private readonly client: Pick<Ollama, 'systemone'>;
 
-  const state = options.maxChars ? text.slice(0, options.maxChars) : text;
-  const tagMap: Tags = Array.isArray(tags) ? Object.fromEntries(tags.map((name) => [name, null])) : tags;
-
-  const results: TagResult[] = [];
-
-  for (const { request, keys } of buildRequests(state, tagMap, model)) {
-    const response = await client.systemone(request);
-    results.push(...readAnswers(response, keys, threshold));
+  constructor(options: TaggerOptions = {}) {
+    this.model = options.model ?? DEFAULT_MODEL;
+    this.threshold = options.threshold ?? DEFAULT_THRESHOLD;
+    this.maxChars = options.maxChars;
+    this.client = options.client ?? new Ollama({ host: options.host ?? ollamaHost() });
   }
 
-  return results.sort((a, b) => b.probability - a.probability);
+  // Returns every tag with its probability, highest first. `tags` is a tags
+  // map, or just a list of names (for example built at runtime).
+  async tag(text: string, tags: Tags | string[]): Promise<TagResult[]> {
+    const state = this.maxChars ? text.slice(0, this.maxChars) : text;
+    const tagMap: Tags = Array.isArray(tags) ? Object.fromEntries(tags.map((name) => [name, null])) : tags;
+
+    const results: TagResult[] = [];
+
+    for (const { request, keys } of buildRequests(state, tagMap, this.model)) {
+      const response = await this.client.systemone(request);
+      results.push(...readAnswers(response, keys, this.threshold));
+    }
+
+    return results.sort((a, b) => b.probability - a.probability);
+  }
+
+  // Sends one tiny request, so the model is loaded before anything is timed.
+  async warmUp(): Promise<void> {
+    await this.tag('Warm-up.', ['test']);
+  }
 }
 
 const CONNECTION_ERROR_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN']);

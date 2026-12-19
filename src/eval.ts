@@ -3,7 +3,7 @@
 // folder. Only tags that are in the tags file count as ground truth.
 
 import { parseArgs } from 'node:util';
-import { DEFAULT_MODEL, DEFAULT_THRESHOLD, describeError, loadTags, ollamaHost } from './tagger.ts';
+import { DecisionTagger, DEFAULT_MODEL, DEFAULT_THRESHOLD, describeError, loadTags, ollamaHost } from './tagger.ts';
 import { evaluate, loadNotes, scores, type Counts } from './evaluate.ts';
 
 const USAGE = 'Usage: node src/eval.ts --tags <tags.json> <folder> [--model a --model b] [--threshold p] [--max-chars n] [--per-tag]';
@@ -48,10 +48,11 @@ function scoreLine(c: Counts): string {
 const host = ollamaHost();
 
 for (const model of models) {
+  const tagger = new DecisionTagger({ model, host, threshold, maxChars });
   let result;
 
   try {
-    result = await evaluate(notes, tags, { model, threshold, host, maxChars });
+    result = await evaluate(tagger, notes, tags);
   } catch (error) {
     console.log(`${model}: ${describeError(error, model, host)}\n`);
     continue;

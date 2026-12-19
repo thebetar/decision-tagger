@@ -3,7 +3,7 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tag, type Tags, type TagOptions } from './tagger.ts';
+import type { DecisionTagger, Tags } from './tagger.ts';
 
 export interface Counts {
   tp: number;
@@ -81,9 +81,9 @@ export async function loadNotes(folder: string, tags: Tags): Promise<Note[]> {
   return notes;
 }
 
-// Tags every note and compares with its expected tags. The first note is sent
-// once before timing starts, so loading the model is not counted.
-export async function evaluate(notes: Note[], tags: Tags, options: TagOptions = {}) {
+// Tags every note and compares with its expected tags. The model is warmed up
+// first, so loading it is not counted in the time.
+export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags) {
   const total: Counts = { tp: 0, fp: 0, fn: 0 };
   const perTag: Record<string, Counts> = {};
 
@@ -91,15 +91,13 @@ export async function evaluate(notes: Note[], tags: Tags, options: TagOptions = 
     perTag[t] = { tp: 0, fp: 0, fn: 0 };
   }
 
-  if (notes[0]) {
-    await tag(notes[0].body, tags, options);
-  }
+  await tagger.warmUp();
 
   let ms = 0;
 
   for (const note of notes) {
     const start = performance.now();
-    const results = await tag(note.body, tags, options);
+    const results = await tagger.tag(note.body, tags);
     ms += performance.now() - start;
 
     const applied = results.filter((r) => r.applied).map((r) => r.tag);

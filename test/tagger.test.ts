@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SystemOneRequest, SystemOneResponse } from 'ollama';
-import { buildRequests, describeError, MAX_QUESTIONS, readAnswers, tag, type Tags } from '../src/tagger.ts';
+import { buildRequests, DecisionTagger, describeError, MAX_QUESTIONS, readAnswers, type Tags } from '../src/tagger.ts';
 
 function fakeResponse(answers: Record<string, number>): SystemOneResponse {
   const noulAnswers: SystemOneResponse['answers'] = {};
@@ -59,7 +59,7 @@ test('readAnswers maps keys back to tags and applies the threshold', () => {
   assert.throws(() => readAnswers(fakeResponse({ t0: 0.9 }), keys, 0.5), /tag "b"/);
 });
 
-test('tag() sends every batch and sorts by probability', async () => {
+test('DecisionTagger.tag() sends every batch and sorts by probability', async () => {
   const tags: Tags = {};
 
   for (let i = 0; i < 70; i++) {
@@ -81,7 +81,8 @@ test('tag() sends every batch and sorts by probability', async () => {
     },
   };
 
-  const results = await tag('text', tags, { model: 'm', client });
+  const tagger = new DecisionTagger({ model: 'm', client });
+  const results = await tagger.tag('text', tags);
 
   assert.equal(sent.length, 2);
   assert.equal(results.length, 70);
@@ -89,7 +90,7 @@ test('tag() sends every batch and sorts by probability', async () => {
   assert.equal(results.filter((r) => r.applied).length, 1);
 });
 
-test('tag() takes a plain list of names and can cut the text', async () => {
+test('DecisionTagger.tag() takes a plain list of names and can cut the text', async () => {
   const sent: SystemOneRequest[] = [];
   const client = {
     systemone: async (request: SystemOneRequest) => {
@@ -99,7 +100,8 @@ test('tag() takes a plain list of names and can cut the text', async () => {
     },
   };
 
-  const results = await tag('abcdefghij', ['network', 'ai'], { client, maxChars: 4 });
+  const tagger = new DecisionTagger({ client, maxChars: 4 });
+  const results = await tagger.tag('abcdefghij', ['network', 'ai']);
 
   assert.equal(sent[0]?.state, 'abcd');
   assert.equal(sent[0]?.questions.t1?.instructions, 'Is this text about ai?');

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import type { SystemOneRequest, SystemOneResponse } from 'ollama';
-import { loadTags, tag } from '../src/tagger.ts';
+import { DecisionTagger, loadTags } from '../src/tagger.ts';
 import { evaluate, loadNotes, scores } from '../src/evaluate.ts';
 
 const dir = new URL('fixtures/', import.meta.url).pathname;
@@ -15,11 +15,16 @@ const tags = await loadTags(dir + 'tags.json');
 const notes = await loadNotes(dir + 'notes', tags);
 
 // Finds the note by its text and answers with that note's canned response.
+// The warm-up request gets a fixed answer.
 function fakeClient() {
   const sent: SystemOneRequest[] = [];
 
   async function systemone(request: SystemOneRequest): Promise<SystemOneResponse> {
     sent.push(request);
+
+    if (request.state === 'Warm-up.') {
+      return { model: 'fake', answers: { t0: { type: 'noul', noul: 0.5 } }, usage: { input_tokens: 1, output_tokens: 1 } };
+    }
 
     const note = notes.find((n) => n.body === request.state);
     const response = note ? responses[note.file] : undefined;
@@ -43,11 +48,12 @@ test('loadNotes strips frontmatter and keeps only known tags', () => {
   assert.ok(!notes[0]?.body.includes('---'));
 });
 
-test('tag() on a fixture note: questions, mapping back, sorting, threshold', async () => {
+test('DecisionTagger.tag() on a fixture note: questions, mapping back, sorting, threshold', async () => {
   const client = fakeClient();
   const note = notes.find((n) => n.file === 'chatbot-xss.md')!;
 
-  const results = await tag(note.body, tags, { model: 'fake', client });
+  const tagger = new DecisionTagger({ model: 'fake', client });
+  const results = await tagger.tag(note.body, tags);
 
   // A null description uses the tag name.
   assert.equal(client.sent[0]?.questions.t3?.instructions, 'Is this text about ai?');
@@ -61,7 +67,8 @@ test('tag() on a fixture note: questions, mapping back, sorting, threshold', asy
     ],
   );
 
-  const strict = await tag(note.body, tags, { model: 'fake', client, threshold: 0.7 });
+  const strictTagger = new DecisionTagger({ model: 'fake', client, threshold: 0.7 });
+  const strict = await strictTagger.tag(note.body, tags);
   const applied = strict.filter((r) => r.applied).map((r) => r.tag);
 
   assert.deepEqual(applied, ['ai', 'security']);
@@ -70,7 +77,8 @@ test('tag() on a fixture note: questions, mapping back, sorting, threshold', asy
 test('evaluate() scores the fixture notes end to end', async () => {
   const client = fakeClient();
 
-  const result = await evaluate(notes, tags, { model: 'fake', client });
+  const tagger = new DecisionTagger({ model: 'fake', client });
+  const result = await evaluate(tagger, notes, tags);
 
   assert.equal(client.sent.length, notes.length + 1); // + 1 warm-up request
   assert.deepEqual(result.total, { tp: 6, fp: 1, fn: 1 });

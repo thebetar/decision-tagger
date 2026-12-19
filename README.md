@@ -49,18 +49,20 @@ so a clear description matters more than the tag name.
 ## Library
 
 ```ts
-import { loadTags, tag } from './src/tagger.ts';
+import { DecisionTagger, loadTags } from './src/tagger.ts';
 
-// a tags file ...
-const results = await tag(text, await loadTags('examples/tags.json'));
+const tagger = new DecisionTagger({ model: 'nemotron-3.5-decision' });
 
-// ... or a list built at runtime (from a database, from steno-bot, ...)
-const names = ['network', 'security', 'ai'];
-const results2 = await tag(text, names, { model: 'laya', threshold: 0.6, maxChars: 1500 });
+// a list built at runtime (from a database, from steno-bot, ...)
+const tags = await tagger.tag(text, ['network', 'ai']);
+
+// or a tags file, with descriptions
+const fromFile = await tagger.tag(text, await loadTags('examples/tags.json'));
 
 // [{ tag: 'network', probability: 0.93, applied: true }, ...] highest first
 ```
 
+Constructor options: `model`, `host`, `threshold` (default 0.5) and `maxChars`.
 `tag()` takes a `string[]` or a `{ name: description | null }` map and returns
 every tag with its probability. Over 64 tags are split into several requests.
 

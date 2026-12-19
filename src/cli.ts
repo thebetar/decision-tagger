@@ -4,7 +4,7 @@
 import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { text as readStream } from 'node:stream/consumers';
-import { DEFAULT_MODEL, DEFAULT_THRESHOLD, describeError, loadTags, ollamaHost, tag, type Tags } from './tagger.ts';
+import { DecisionTagger, DEFAULT_MODEL, DEFAULT_THRESHOLD, describeError, loadTags, ollamaHost, type Tags } from './tagger.ts';
 
 const HELP = `Tags text with a local decision model in Ollama.
 
@@ -102,10 +102,11 @@ async function main(): Promise<number> {
 
   // Ask the model.
   const host = ollamaHost();
+  const tagger = new DecisionTagger({ model: values.model, host, threshold, maxChars });
   let results;
 
   try {
-    results = await tag(input, tags, { model: values.model, threshold, host, maxChars });
+    results = await tagger.tag(input, tags);
   } catch (error) {
     console.error(describeError(error, values.model, host));
 
