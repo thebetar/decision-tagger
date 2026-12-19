@@ -120,3 +120,21 @@ test('errors become helpful messages', () => {
   assert.match(describeError(notFound, 'm', 'h'), /ollama pull m/);
   assert.match(describeError(notDecision, 'm', 'h'), /not a decision model/);
 });
+
+test('DecisionTagger applies at most maxTags tags, the most likely ones', async () => {
+  const client = {
+    systemone: async () => fakeResponse({ t0: 0.6, t1: 0.9, t2: 0.7, t3: 0.8, t4: 0.2 }),
+  };
+  const names = ['a', 'b', 'c', 'd', 'e'];
+
+  const byDefault = await new DecisionTagger({ client }).tag('text', names);
+  const appliedByDefault = byDefault.filter((r) => r.applied).map((r) => r.tag);
+
+  assert.deepEqual(appliedByDefault, ['b', 'd', 'c']); // default max 3; 'a' (0.6) is dropped
+
+  const two = await new DecisionTagger({ client, maxTags: 2 }).tag('text', names);
+  const appliedTwo = two.filter((r) => r.applied).map((r) => r.tag);
+
+  assert.deepEqual(appliedTwo, ['b', 'd']);
+  assert.equal(two.length, 5); // every tag is still returned
+});

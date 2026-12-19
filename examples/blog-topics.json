@@ -1,0 +1,10 @@
+{
+  "ai": "artificial intelligence as the main subject: large language models, AI assistants and coding agents, MCP, machine learning or neural networks",
+  "software-craft": "the practice of writing software well: code quality, testing, version control, architecture, abstraction or choosing libraries and frameworks; not career advice",
+  "selfhosting": "running your own servers and services at home: home servers, Raspberry Pi clusters, Linux, Docker, or independence from big cloud providers; not network protocols or security theory",
+  "networking-security": "how networks and the internet work, or security and privacy as the main subject: DNS, IP, firewalls, VPNs, encryption, passwords; not self-hosting setups",
+  "hardware-iot": "hardware and electronics as the main subject: Arduino, microcontrollers, sensors, circuits, IoT devices or home automation hardware; not software-only projects",
+  "career-learning": "a developer's career and learning: studying, courses, learning strategies, skills, specialisation or professional growth; not coding techniques themselves",
+  "productivity": "working more efficiently day to day: note taking, habits, focus, routines, small time-saving tricks or tools for daily work; not code quality or architecture",
+  "personal": "the author's personal life and feelings: life events, moving countries, motivation or personal journey; not professional skills or learning"
+}

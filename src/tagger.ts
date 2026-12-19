@@ -5,8 +5,9 @@ import { Ollama } from 'ollama';
 import type { SystemOneRequest, SystemOneResponse } from 'ollama';
 import { readFile } from 'node:fs/promises';
 
-export const DEFAULT_MODEL = 'nemotron-3.5-decision';
+export const DEFAULT_MODEL = 'tev1:0.8b';
 export const DEFAULT_THRESHOLD = 0.5;
+export const DEFAULT_MAX_TAGS = 3;
 export const DEFAULT_HOST = 'http://127.0.0.1:11434';
 export const MAX_QUESTIONS = 64; // per System One request
 
@@ -16,13 +17,19 @@ export type Tags = Record<string, string | null>;
 export interface TagResult {
   tag: string;
   probability: number; // p(text is about this tag)
-  applied: boolean; // probability >= threshold
+  applied: boolean; // probability >= threshold, and among the maxTags most likely
+}
+
+export interface ChoiceResult {
+  choice: string; // the most likely option
+  probabilities: Record<string, number>; // per option, they add up to 1
 }
 
 export interface TaggerOptions {
   model?: string;
   host?: string;
   threshold?: number;
+  maxTags?: number; // apply at most this many tags (the most likely ones)
   maxChars?: number; // cut the text to this many characters (small models have short contexts)
   client?: Pick<Ollama, 'systemone'>; // tests pass a fake client here
 }
@@ -94,18 +101,21 @@ export function readAnswers(response: SystemOneResponse, keys: Map<string, strin
 export class DecisionTagger {
   readonly model: string;
   readonly threshold: number;
+  readonly maxTags: number;
   readonly maxChars: number | undefined;
   private readonly client: Pick<Ollama, 'systemone'>;
 
   constructor(options: TaggerOptions = {}) {
     this.model = options.model ?? DEFAULT_MODEL;
     this.threshold = options.threshold ?? DEFAULT_THRESHOLD;
+    this.maxTags = options.maxTags ?? DEFAULT_MAX_TAGS;
     this.maxChars = options.maxChars;
     this.client = options.client ?? new Ollama({ host: options.host ?? ollamaHost() });
   }
 
   // Returns every tag with its probability, highest first. `tags` is a tags
-  // map, or just a list of names (for example built at runtime).
+  // map, or just a list of names (for example built at runtime). Of the tags
+  // at or above the threshold, only the `maxTags` most likely are applied.
   async tag(text: string, tags: Tags | string[]): Promise<TagResult[]> {
     const state = this.maxChars ? text.slice(0, this.maxChars) : text;
     const tagMap: Tags = Array.isArray(tags) ? Object.fromEntries(tags.map((name) => [name, null])) : tags;
@@ -117,7 +127,49 @@ export class DecisionTagger {
       results.push(...readAnswers(response, keys, this.threshold));
     }
 
-    return results.sort((a, b) => b.probability - a.probability);
+    results.sort((a, b) => b.probability - a.probability);
+
+    let appliedCount = 0;
+
+    for (const result of results) {
+      if (!result.applied) {
+        continue;
+      }
+
+      if (appliedCount < this.maxTags) {
+        appliedCount++;
+      } else {
+        result.applied = false;
+      }
+    }
+
+    return results;
+  }
+
+  // Asks one choice question: which of the options fits the text best.
+  // `options` maps a name (ASCII) to a description; null uses the name.
+  async choose(text: string, options: Tags, question = 'Which of these best describes this text?'): Promise<ChoiceResult> {
+    const count = Object.keys(options).length;
+
+    if (count < 2 || count > 26) {
+      throw new Error(`A choice question needs 2 to 26 options, got ${count}.`);
+    }
+
+    const state = this.maxChars ? text.slice(0, this.maxChars) : text;
+    const request: SystemOneRequest = {
+      model: this.model,
+      state,
+      questions: { choice: { type: 'choice', instructions: question, criteria: options } },
+    };
+
+    const response = await this.client.systemone(request);
+    const answer = response.answers.choice;
+
+    if (answer?.type !== 'choice') {
+      throw new Error('The model gave no answer to the choice question.');
+    }
+
+    return { choice: answer.choice, probabilities: answer.probabilities };
   }
 
   // Sends one tiny request, so the model is loaded before anything is timed.

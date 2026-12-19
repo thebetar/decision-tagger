@@ -1,0 +1,5 @@
+{
+  "css-grid": { "topics": ["webdevelopment"], "type": "project" },
+  "phishing": { "topics": ["security"], "type": "incident" },
+  "chatbot-xss": { "topics": ["security", "webdevelopment", "not-in-tags"], "type": "incident" }
+}

@@ -14,8 +14,12 @@ export interface Counts {
 export interface Note {
   file: string;
   expected: string[]; // only tags that exist in the tags file
+  expectedType?: string; // from a labels file, if given
   body: string; // the text without frontmatter
 }
+
+// A labels file: slug (the file name without .md) -> the right answers.
+export type Labels = Record<string, { topics: string[]; type?: string }>;
 
 // Splits "---\n...\n---\n" frontmatter off a note and reads its `tags:` list
 // (a "tags:" line followed by "- a" lines). Not a full YAML parser.
@@ -67,29 +71,45 @@ export function scores({ tp, fp, fn }: Counts): { precision: number; recall: num
   return { precision, recall, f1 };
 }
 
-export async function loadNotes(folder: string, tags: Tags): Promise<Note[]> {
+// Reads the .md notes in a folder. The expected tags come from each note's
+// frontmatter, or, when `labels` is given, from the labels: then only the
+// notes in the labels are read.
+export async function loadNotes(folder: string, tags: Tags, labels?: Labels): Promise<Note[]> {
   const files = (await readdir(folder)).filter((f) => f.endsWith('.md')).sort();
   const notes: Note[] = [];
 
   for (const file of files) {
-    const { tags: noteTags, body } = parseNote(await readFile(join(folder, file), 'utf8'));
-    const expected = noteTags.filter((t) => t in tags);
+    const label = labels?.[file.replace(/\.md$/, '')];
 
-    notes.push({ file, expected, body });
+    if (labels && !label) {
+      continue;
+    }
+
+    const { tags: noteTags, body } = parseNote(await readFile(join(folder, file), 'utf8'));
+    const answerKey = label ? label.topics : noteTags;
+    const expected = answerKey.filter((t) => t in tags);
+
+    notes.push({ file, expected, expectedType: label?.type, body });
   }
 
   return notes;
 }
 
-// Tags every note and compares with its expected tags. The model is warmed up
-// first, so loading it is not counted in the time.
-export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags) {
+// Tags every note and compares with its expected tags. With `types`, it also
+// asks which type each note is and counts how often that matches. The model
+// is warmed up first, so loading it is not counted in the time.
+export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags, types?: Tags) {
   const total: Counts = { tp: 0, fp: 0, fn: 0 };
   const perTag: Record<string, Counts> = {};
 
   for (const t of Object.keys(tags)) {
     perTag[t] = { tp: 0, fp: 0, fn: 0 };
   }
+
+  // confusion[expected][predicted] = number of notes
+  const confusion: Record<string, Record<string, number>> = {};
+  let typeCorrect = 0;
+  let typeTotal = 0;
 
   await tagger.warmUp();
 
@@ -98,9 +118,28 @@ export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags
   for (const note of notes) {
     const start = performance.now();
     const results = await tagger.tag(note.body, tags);
+
+    let predictedType: string | undefined;
+
+    if (types && note.expectedType) {
+      predictedType = (await tagger.choose(note.body, types)).choice;
+    }
+
     ms += performance.now() - start;
 
     const applied = results.filter((r) => r.applied).map((r) => r.tag);
+
+    if (predictedType && note.expectedType) {
+      typeTotal++;
+
+      if (predictedType === note.expectedType) {
+        typeCorrect++;
+      }
+
+      confusion[note.expectedType] ??= {};
+      const row = confusion[note.expectedType]!;
+      row[predictedType] = (row[predictedType] ?? 0) + 1;
+    }
 
     const c = count(note.expected, applied);
     total.tp += c.tp;
@@ -123,5 +162,5 @@ export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags
 
   const meanMs = notes.length > 0 ? ms / notes.length : 0;
 
-  return { total, perTag, meanMs };
+  return { total, perTag, meanMs, typeCorrect, typeTotal, confusion };
 }

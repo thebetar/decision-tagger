@@ -1,0 +1,6 @@
+{
+  "explainer": "mainly teaches a concept or explains how something works to a reader who is learning it; no personal story and no build log",
+  "project": "mainly describes something the author built, installed or configured, with the steps and setup; the focus is the build, not a lesson or an opinion",
+  "opinion": "mainly argues a point of view or judgement and why the author believes it; the focus is the argument, not a how-to or a personal story",
+  "story": "mainly recounts a personal experience or event from the author's own life as a narrative; the focus is what happened, not a technical explanation"
+}

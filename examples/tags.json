@@ -1,15 +1,15 @@
 {
-  "network": "computer networks, routers, DNS or IP addresses",
-  "infrastructure": "servers, hosting or IT infrastructure",
-  "webdevelopment": "building websites or web apps with HTML, CSS or JavaScript",
-  "programming": "writing code or programming languages",
-  "security": "computer security, passwords or privacy",
-  "ai": "artificial intelligence or language models",
-  "databases": "databases, SQL or storing data",
-  "devops": "deployment, CI/CD pipelines or containers like Docker",
-  "cloud": "cloud providers such as AWS, Azure or Google Cloud",
-  "selfhosting": "running your own services at home instead of using cloud services",
-  "hardware": "computer hardware, electronics or single-board computers like a Raspberry Pi",
-  "iot": "Internet of Things devices, sensors or smart home automation",
-  "ecommerce": "online shops, selling products online or payments"
+  "network": "computer networking, such as routers, switches, IP addresses, DNS, DHCP, Wi-Fi, VPNs or firewall rules between devices; not server hosting",
+  "infrastructure": "IT infrastructure, such as servers, virtual machines, storage, data centres and running or administering Linux or Windows systems; not network routing or cloud provider services",
+  "webdevelopment": "building websites and web apps, such as HTML, CSS, browser JavaScript, front-end frameworks, site layout or web APIs; not general programming outside the web",
+  "programming": "writing source code in general-purpose languages such as Python, Rust, Go or C, including syntax, libraries, algorithms and software design; not building websites",
+  "security": "computer and online security, such as vulnerabilities, malware, encryption, authentication, passwords, firewalls and privacy protection",
+  "ai": "artificial intelligence and machine learning, such as large language models, prompts, training, inference, chatbots or running local AI models",
+  "databases": "databases and data storage, such as SQL queries, schemas, PostgreSQL, MySQL, SQLite, NoSQL stores, backups and database administration",
+  "devops": "software delivery and operations, such as CI/CD pipelines, automated builds and tests, Docker containers, Kubernetes, infrastructure as code and deployment; not a specific cloud provider",
+  "cloud": "public cloud platforms and their managed services, such as AWS, Azure, Google Cloud, cloud storage, serverless functions and cloud billing; not hardware you run yourself",
+  "selfhosting": "running your own services on your own hardware or home server instead of a commercial cloud, such as Home Assistant, Nextcloud, media servers, reverse proxies or Proxmox at home",
+  "hardware": "physical computer hardware and electronics, such as CPUs, GPUs, memory, drives, circuit boards, single-board computers like Raspberry Pi and component specs; not sensors or smart devices",
+  "iot": "Internet of Things devices that sense or control the physical world, such as sensors, smart plugs, smart home automation, MQTT messaging and connected appliances",
+  "ecommerce": "online retail and selling products on the internet, such as online shops, shopping carts, checkout, payment processing, product listings, orders and inventory"
 }

@@ -1,0 +1,6 @@
+{
+  "dns.md":         { "choice": "explainer", "probabilities": { "explainer": 0.81, "project": 0.12, "incident": 0.07 } },
+  "css-grid.md":    { "choice": "project",   "probabilities": { "explainer": 0.20, "project": 0.74, "incident": 0.06 } },
+  "phishing.md":    { "choice": "incident",  "probabilities": { "explainer": 0.31, "project": 0.04, "incident": 0.65 } },
+  "chatbot-xss.md": { "choice": "project",   "probabilities": { "explainer": 0.10, "project": 0.48, "incident": 0.42 } }
+}
