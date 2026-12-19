@@ -1,0 +1,15 @@
+{
+  "ai/llm": "large language models or AI chatbots",
+  "ai/local": "running AI models locally on your own hardware",
+  "dev/typescript": "TypeScript or JavaScript programming",
+  "dev/python": "Python programming",
+  "dev/testing": "software testing",
+  "dev/git": "Git or version control",
+  "infra/docker": "Docker or containers",
+  "infra/homelab": "a home lab or self-hosted servers",
+  "network/dns": "DNS or domain names",
+  "security": "computer security",
+  "web/frontend": "web frontend development, HTML or CSS",
+  "hardware/raspberry-pi": "a Raspberry Pi",
+  "productivity/notes": "note taking or personal knowledge management"
+}

@@ -1,0 +1,27 @@
+{
+  "name": "decision-tagger",
+  "version": "0.1.0",
+  "description": "Tag text with a local decision model (Ollama System One).",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=23.6"
+  },
+  "exports": "./src/tagger.ts",
+  "bin": {
+    "decision-tagger": "src/cli.ts"
+  },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "eval": "node src/eval.ts",
+    "test": "node --test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "ollama": "^0.6.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

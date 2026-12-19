@@ -1,0 +1,116 @@
+// Tags text with a decision model: every tag becomes one yes/no ("noul")
+// question, and the answer is the model's probability of "yes".
+
+import { Ollama } from 'ollama';
+import type { SystemOneRequest, SystemOneResponse } from 'ollama';
+import { readFile } from 'node:fs/promises';
+
+export const DEFAULT_MODEL = 'nemotron-3.5-decision';
+export const DEFAULT_THRESHOLD = 0.5;
+export const DEFAULT_HOST = 'http://127.0.0.1:11434';
+export const MAX_QUESTIONS = 64; // per System One request
+
+// Tag name -> description. A null description means "use the name".
+export type Tags = Record<string, string | null>;
+
+export interface TagResult {
+  tag: string;
+  probability: number; // p(text is about this tag)
+  applied: boolean; // probability >= threshold
+}
+
+export interface TagOptions {
+  model?: string;
+  threshold?: number;
+  host?: string;
+  // Anything with a systemone() method; tests pass a fake here.
+  client?: Pick<Ollama, 'systemone'>;
+}
+
+// The ollama library does not read OLLAMA_HOST by itself, so we pass it on.
+export function ollamaHost(env: NodeJS.ProcessEnv = process.env): string {
+  return env.OLLAMA_HOST || DEFAULT_HOST;
+}
+
+export async function loadTags(path: string): Promise<Tags> {
+  const tags: unknown = JSON.parse(await readFile(path, 'utf8'));
+  if (typeof tags !== 'object' || tags === null || Array.isArray(tags)) {
+    throw new Error(`${path}: expected a JSON object of "tag": "description" pairs.`);
+  }
+  for (const [name, description] of Object.entries(tags)) {
+    if (description !== null && typeof description !== 'string') {
+      throw new Error(`${path}: the description of "${name}" must be a string or null.`);
+    }
+  }
+  if (Object.keys(tags).length === 0) throw new Error(`${path}: no tags.`);
+  return tags as Tags;
+}
+
+// Question names must be short ASCII, so tags get keys t0, t1, ... and are
+// split into requests of at most MAX_QUESTIONS questions.
+export function buildRequests(text: string, tags: Tags, model: string): { request: SystemOneRequest; keys: Map<string, string> }[] {
+  const entries = Object.entries(tags);
+  const batches = [];
+  for (let start = 0; start < entries.length; start += MAX_QUESTIONS) {
+    const questions: SystemOneRequest['questions'] = {};
+    const keys = new Map<string, string>(); // key -> tag
+    entries.slice(start, start + MAX_QUESTIONS).forEach(([tag, description], i) => {
+      const key = `t${start + i}`;
+      keys.set(key, tag);
+      questions[key] = { type: 'noul', instructions: `Is this text about ${description ?? tag}?` };
+    });
+    batches.push({ request: { model, state: text, questions }, keys });
+  }
+  return batches;
+}
+
+export function readAnswers(response: SystemOneResponse, keys: Map<string, string>, threshold: number): TagResult[] {
+  const results: TagResult[] = [];
+  for (const [key, tag] of keys) {
+    const answer = response.answers[key];
+    if (answer?.type !== 'noul') throw new Error(`The model gave no yes/no answer for tag "${tag}".`);
+    results.push({ tag, probability: answer.noul, applied: answer.noul >= threshold });
+  }
+  return results;
+}
+
+// Returns every tag with its probability, highest first.
+export async function tag(text: string, tags: Tags, options: TagOptions = {}): Promise<TagResult[]> {
+  const model = options.model ?? DEFAULT_MODEL;
+  const threshold = options.threshold ?? DEFAULT_THRESHOLD;
+  const client = options.client ?? new Ollama({ host: options.host ?? ollamaHost() });
+  const results: TagResult[] = [];
+  for (const { request, keys } of buildRequests(text, tags, model)) {
+    results.push(...readAnswers(await client.systemone(request), keys, threshold));
+  }
+  return results.sort((a, b) => b.probability - a.probability);
+}
+
+const CONNECTION_ERROR_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN']);
+
+// Turns errors from Ollama into a message a person can act on.
+export function describeError(error: unknown, model: string, host: string): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const cause = error instanceof Error ? error.cause : undefined;
+  const code = typeof cause === 'object' && cause !== null && 'code' in cause ? String(cause.code) : '';
+  if (message === 'fetch failed' || CONNECTION_ERROR_CODES.has(code)) {
+    return (
+      `Could not reach Ollama at ${host}${code ? ` (${code})` : ''}.\n` +
+      `Is it running? Start it with "ollama serve" or open the Ollama app.\n` +
+      `If Ollama runs somewhere else, set OLLAMA_HOST, e.g. OLLAMA_HOST=http://otherhost:11434`
+    );
+  }
+  // The ollama library's ResponseError carries the HTTP status in status_code.
+  const status = typeof error === 'object' && error !== null && 'status_code' in error ? Number(error.status_code) : 0;
+  if (status === 404 && /model .* not found/.test(message)) {
+    return `Model "${model}" is not downloaded.\nGet it with:  ollama pull ${model}`;
+  }
+  if (status === 404) {
+    return `Ollama at ${host} has no decision endpoint (/v1/systemone): ${message}\nUpdate Ollama.`;
+  }
+  if (status === 400 && message.includes('decision model')) {
+    return `"${model}" is not a decision model (${message}).\nDecision models: https://ollama.com/search?c=decision`;
+  }
+  if (status) return `Ollama returned an error (HTTP ${status}): ${message}`;
+  return message;
+}
