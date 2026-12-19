@@ -1,15 +1,15 @@
 {
-  "ai/llm": "large language models or AI chatbots",
-  "ai/local": "running AI models locally on your own hardware",
-  "dev/typescript": "TypeScript or JavaScript programming",
-  "dev/python": "Python programming",
-  "dev/testing": "software testing",
-  "dev/git": "Git or version control",
-  "infra/docker": "Docker or containers",
-  "infra/homelab": "a home lab or self-hosted servers",
-  "network/dns": "DNS or domain names",
-  "security": "computer security",
-  "web/frontend": "web frontend development, HTML or CSS",
-  "hardware/raspberry-pi": "a Raspberry Pi",
-  "productivity/notes": "note taking or personal knowledge management"
+  "network": "computer networks, routers, DNS or IP addresses",
+  "infrastructure": "servers, hosting or IT infrastructure",
+  "webdevelopment": "building websites or web apps with HTML, CSS or JavaScript",
+  "programming": "writing code or programming languages",
+  "security": "computer security, passwords or privacy",
+  "ai": "artificial intelligence or language models",
+  "databases": "databases, SQL or storing data",
+  "devops": "deployment, CI/CD pipelines or containers like Docker",
+  "cloud": "cloud providers such as AWS, Azure or Google Cloud",
+  "selfhosting": "running your own services at home instead of using cloud services",
+  "hardware": "computer hardware, electronics or single-board computers like a Raspberry Pi",
+  "iot": "Internet of Things devices, sensors or smart home automation",
+  "ecommerce": "online shops, selling products online or payments"
 }

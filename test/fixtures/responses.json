@@ -1,0 +1,6 @@
+{
+  "dns.md":         { "model": "fake", "usage": { "input_tokens": 40, "output_tokens": 4 }, "answers": { "t0": { "type": "noul", "noul": 0.93 }, "t1": { "type": "noul", "noul": 0.12 }, "t2": { "type": "noul", "noul": 0.41 }, "t3": { "type": "noul", "noul": 0.05 } } },
+  "css-grid.md":    { "model": "fake", "usage": { "input_tokens": 38, "output_tokens": 4 }, "answers": { "t0": { "type": "noul", "noul": 0.08 }, "t1": { "type": "noul", "noul": 0.88 }, "t2": { "type": "noul", "noul": 0.10 }, "t3": { "type": "noul", "noul": 0.03 } } },
+  "phishing.md":    { "model": "fake", "usage": { "input_tokens": 42, "output_tokens": 4 }, "answers": { "t0": { "type": "noul", "noul": 0.38 }, "t1": { "type": "noul", "noul": 0.22 }, "t2": { "type": "noul", "noul": 0.95 }, "t3": { "type": "noul", "noul": 0.07 } } },
+  "chatbot-xss.md": { "model": "fake", "usage": { "input_tokens": 44, "output_tokens": 4 }, "answers": { "t0": { "type": "noul", "noul": 0.55 }, "t1": { "type": "noul", "noul": 0.64 }, "t2": { "type": "noul", "noul": 0.72 }, "t3": { "type": "noul", "noul": 0.91 } } }
+}

@@ -1,8 +1,8 @@
 ---
 tags:
-  - ai/llm
-  - ai/local
-  - dev/typescript
+  - ai
+  - programming
+  - selfhosting
 ---
 # Calling a local model from TypeScript
 

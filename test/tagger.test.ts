@@ -3,62 +3,118 @@ import assert from 'node:assert/strict';
 import type { SystemOneRequest, SystemOneResponse } from 'ollama';
 import { buildRequests, describeError, MAX_QUESTIONS, readAnswers, tag, type Tags } from '../src/tagger.ts';
 
+function fakeResponse(answers: Record<string, number>): SystemOneResponse {
+  const noulAnswers: SystemOneResponse['answers'] = {};
+
+  for (const [key, p] of Object.entries(answers)) {
+    noulAnswers[key] = { type: 'noul', noul: p };
+  }
+
+  return { model: 'fake', answers: noulAnswers, usage: { input_tokens: 0, output_tokens: 0 } };
+}
+
 test('tags become noul questions with safe keys', () => {
-  const [batch, ...rest] = buildRequests('hello', { 'ai/llm': 'language models', 'network/dns': null }, 'laya');
-  assert.equal(rest.length, 0);
-  assert.deepEqual(batch?.request, {
+  const batches = buildRequests('hello', { ai: 'language models', network: null }, 'laya');
+
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0]?.request, {
     model: 'laya',
     state: 'hello',
     questions: {
       t0: { type: 'noul', instructions: 'Is this text about language models?' },
-      t1: { type: 'noul', instructions: 'Is this text about network/dns?' },
+      t1: { type: 'noul', instructions: 'Is this text about network?' },
     },
   });
-  assert.deepEqual([...(batch?.keys ?? [])], [['t0', 'ai/llm'], ['t1', 'network/dns']]);
+  assert.deepEqual([...(batches[0]?.keys ?? [])], [
+    ['t0', 'ai'],
+    ['t1', 'network'],
+  ]);
 });
 
 test('large tag lists are split into requests of at most 64 questions', () => {
-  const tags: Tags = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`tag-${i}`, null]));
+  const tags: Tags = {};
+
+  for (let i = 0; i < 150; i++) {
+    tags[`tag-${i}`] = null;
+  }
+
   const batches = buildRequests('x', tags, 'laya');
-  assert.deepEqual(batches.map((b) => Object.keys(b.request.questions).length), [MAX_QUESTIONS, MAX_QUESTIONS, 22]);
+  const sizes = batches.map((b) => Object.keys(b.request.questions).length);
+
+  assert.deepEqual(sizes, [MAX_QUESTIONS, MAX_QUESTIONS, 22]);
   assert.equal(batches[2]?.keys.get('t149'), 'tag-149');
 });
 
-const fakeResponse = (answers: Record<string, number>): SystemOneResponse => ({
-  model: 'fake',
-  answers: Object.fromEntries(Object.entries(answers).map(([k, p]) => [k, { type: 'noul', noul: p }])),
-  usage: { input_tokens: 0, output_tokens: 0 },
-});
-
 test('readAnswers maps keys back to tags and applies the threshold', () => {
-  const keys = new Map([['t0', 'a'], ['t1', 'b']]);
+  const keys = new Map([
+    ['t0', 'a'],
+    ['t1', 'b'],
+  ]);
+
   assert.deepEqual(readAnswers(fakeResponse({ t0: 0.9, t1: 0.5 }), keys, 0.6), [
     { tag: 'a', probability: 0.9, applied: true },
     { tag: 'b', probability: 0.5, applied: false },
   ]);
+
   assert.throws(() => readAnswers(fakeResponse({ t0: 0.9 }), keys, 0.5), /tag "b"/);
 });
 
 test('tag() sends every batch and sorts by probability', async () => {
-  const tags: Tags = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`tag-${i}`, null]));
+  const tags: Tags = {};
+
+  for (let i = 0; i < 70; i++) {
+    tags[`tag-${i}`] = null;
+  }
+
   const sent: SystemOneRequest[] = [];
   const client = {
     systemone: async (request: SystemOneRequest) => {
       sent.push(request);
-      return fakeResponse(Object.fromEntries(Object.keys(request.questions).map((k) => [k, k === 't65' ? 0.99 : 0.1])));
+
+      const answers: Record<string, number> = {};
+
+      for (const key of Object.keys(request.questions)) {
+        answers[key] = key === 't65' ? 0.99 : 0.1;
+      }
+
+      return fakeResponse(answers);
     },
   };
+
   const results = await tag('text', tags, { model: 'm', client });
+
   assert.equal(sent.length, 2);
   assert.equal(results.length, 70);
   assert.deepEqual(results[0], { tag: 'tag-65', probability: 0.99, applied: true });
   assert.equal(results.filter((r) => r.applied).length, 1);
 });
 
+test('tag() takes a plain list of names and can cut the text', async () => {
+  const sent: SystemOneRequest[] = [];
+  const client = {
+    systemone: async (request: SystemOneRequest) => {
+      sent.push(request);
+
+      return fakeResponse({ t0: 0.7, t1: 0.2 });
+    },
+  };
+
+  const results = await tag('abcdefghij', ['network', 'ai'], { client, maxChars: 4 });
+
+  assert.equal(sent[0]?.state, 'abcd');
+  assert.equal(sent[0]?.questions.t1?.instructions, 'Is this text about ai?');
+  assert.deepEqual(
+    results.map((r) => r.tag),
+    ['network', 'ai'],
+  );
+});
+
 test('errors become helpful messages', () => {
   const refused = new TypeError('fetch failed', { cause: Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }) });
+  const notFound = Object.assign(new Error('model "m" not found'), { status_code: 404 });
+  const notDecision = Object.assign(new Error('model is not a decision model'), { status_code: 400 });
+
   assert.match(describeError(refused, 'm', 'http://h'), /Could not reach Ollama at http:\/\/h \(ECONNREFUSED\)/);
-  const responseError = (message: string, status_code: number) => Object.assign(new Error(message), { status_code });
-  assert.match(describeError(responseError('model "m" not found', 404), 'm', 'h'), /ollama pull m/);
-  assert.match(describeError(responseError('model is not a decision model', 400), 'm', 'h'), /not a decision model/);
+  assert.match(describeError(notFound, 'm', 'h'), /ollama pull m/);
+  assert.match(describeError(notDecision, 'm', 'h'), /not a decision model/);
 });

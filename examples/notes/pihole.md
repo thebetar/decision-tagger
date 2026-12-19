@@ -1,8 +1,8 @@
 ---
 tags:
-  - network/dns
-  - infra/homelab
-  - hardware/raspberry-pi
+  - network
+  - selfhosting
+  - hardware
 ---
 # Pi-hole on the home network
 
