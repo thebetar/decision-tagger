@@ -3,7 +3,7 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { DecisionTagger, Tags } from './tagger.ts';
+import { pickTags, type DecisionTagger, type Tags } from './tagger.ts';
 
 export interface Counts {
   tp: number;
@@ -95,16 +95,20 @@ export async function loadNotes(folder: string, tags: Tags, labels?: Labels): Pr
   return notes;
 }
 
-// Tags every note and compares with its expected tags. With `types`, it also
-// asks which type each note is and counts how often that matches. The model
-// is warmed up first, so loading it is not counted in the time.
-export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags, types?: Tags) {
-  const total: Counts = { tp: 0, fp: 0, fn: 0 };
-  const perTag: Record<string, Counts> = {};
+// Tags every note and compares with its expected tags, at each of the given
+// thresholds: the model is asked once per note, and its probabilities are
+// scored at every threshold. With `types`, it also asks which type each note
+// is. The model is warmed up first, so loading it is not counted in the time.
+export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags, types?: Tags, thresholds = [tagger.threshold]) {
+  const byThreshold = thresholds.map((threshold) => {
+    const perTag: Record<string, Counts> = {};
 
-  for (const t of Object.keys(tags)) {
-    perTag[t] = { tp: 0, fp: 0, fn: 0 };
-  }
+    for (const t of Object.keys(tags)) {
+      perTag[t] = { tp: 0, fp: 0, fn: 0 };
+    }
+
+    return { threshold, total: { tp: 0, fp: 0, fn: 0 }, perTag };
+  });
 
   // confusion[expected][predicted] = number of notes
   const confusion: Record<string, Record<string, number>> = {};
@@ -127,8 +131,6 @@ export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags
 
     ms += performance.now() - start;
 
-    const applied = results.filter((r) => r.applied).map((r) => r.tag);
-
     if (predictedType && note.expectedType) {
       typeTotal++;
 
@@ -141,26 +143,30 @@ export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags
       row[predictedType] = (row[predictedType] ?? 0) + 1;
     }
 
-    const c = count(note.expected, applied);
-    total.tp += c.tp;
-    total.fp += c.fp;
-    total.fn += c.fn;
+    for (const score of byThreshold) {
+      const applied = pickTags(results, score.threshold, tagger.maxTags, tagger.minTags);
 
-    for (const [t, counts] of Object.entries(perTag)) {
-      const want = note.expected.includes(t);
-      const got = applied.includes(t);
+      const c = count(note.expected, applied);
+      score.total.tp += c.tp;
+      score.total.fp += c.fp;
+      score.total.fn += c.fn;
 
-      if (want && got) {
-        counts.tp++;
-      } else if (got) {
-        counts.fp++;
-      } else if (want) {
-        counts.fn++;
+      for (const [t, counts] of Object.entries(score.perTag)) {
+        const want = note.expected.includes(t);
+        const got = applied.includes(t);
+
+        if (want && got) {
+          counts.tp++;
+        } else if (got) {
+          counts.fp++;
+        } else if (want) {
+          counts.fn++;
+        }
       }
     }
   }
 
   const meanMs = notes.length > 0 ? ms / notes.length : 0;
 
-  return { total, perTag, meanMs, typeCorrect, typeTotal, confusion };
+  return { byThreshold, meanMs, typeCorrect, typeTotal, confusion };
 }

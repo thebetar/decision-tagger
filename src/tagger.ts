@@ -5,9 +5,10 @@ import { Ollama } from 'ollama';
 import type { SystemOneRequest, SystemOneResponse } from 'ollama';
 import { readFile } from 'node:fs/promises';
 
-export const DEFAULT_MODEL = 'tev1:0.8b';
-export const DEFAULT_THRESHOLD = 0.5;
+export const DEFAULT_MODEL = 'tev1:4b';
+export const DEFAULT_THRESHOLD = 0.8;
 export const DEFAULT_MAX_TAGS = 3;
+export const DEFAULT_MIN_TAGS = 1;
 export const DEFAULT_HOST = 'http://127.0.0.1:11434';
 export const MAX_QUESTIONS = 64; // per System One request
 
@@ -17,7 +18,7 @@ export type Tags = Record<string, string | null>;
 export interface TagResult {
   tag: string;
   probability: number; // p(text is about this tag)
-  applied: boolean; // probability >= threshold, and among the maxTags most likely
+  applied: boolean; // see pickTags()
 }
 
 export interface ChoiceResult {
@@ -30,6 +31,8 @@ export interface TaggerOptions {
   host?: string;
   threshold?: number;
   maxTags?: number; // apply at most this many tags (the most likely ones)
+  minTags?: number; // apply at least this many tags, even below the threshold
+  keepAlive?: string | number; // how long Ollama keeps the model loaded, e.g. '10m'
   maxChars?: number; // cut the text to this many characters (small models have short contexts)
   client?: Pick<Ollama, 'systemone'>; // tests pass a fake client here
 }
@@ -81,7 +84,8 @@ export function buildRequests(text: string, tags: Tags, model: string) {
   return batches;
 }
 
-export function readAnswers(response: SystemOneResponse, keys: Map<string, string>, threshold: number): TagResult[] {
+// Reads p(yes) per tag. `applied` is set later, by pickTags().
+export function readAnswers(response: SystemOneResponse, keys: Map<string, string>): TagResult[] {
   const results: TagResult[] = [];
 
   for (const [key, tag] of keys) {
@@ -91,10 +95,23 @@ export function readAnswers(response: SystemOneResponse, keys: Map<string, strin
       throw new Error(`The model gave no yes/no answer for tag "${tag}".`);
     }
 
-    results.push({ tag, probability: answer.noul, applied: answer.noul >= threshold });
+    results.push({ tag, probability: answer.noul, applied: false });
   }
 
   return results;
+}
+
+// Picks the tags to apply from results sorted by probability (highest first):
+// those at or above the threshold, at most `maxTags` of them. If fewer than
+// `minTags` pass, the most likely ones are applied anyway.
+export function pickTags(sorted: TagResult[], threshold: number, maxTags: number, minTags: number): string[] {
+  const passing = sorted.filter((r) => r.probability >= threshold).slice(0, maxTags);
+
+  if (passing.length < minTags) {
+    return sorted.slice(0, Math.min(minTags, maxTags)).map((r) => r.tag);
+  }
+
+  return passing.map((r) => r.tag);
 }
 
 // A decision model in Ollama that tags text.
@@ -102,20 +119,24 @@ export class DecisionTagger {
   readonly model: string;
   readonly threshold: number;
   readonly maxTags: number;
+  readonly minTags: number;
   readonly maxChars: number | undefined;
+  readonly keepAlive: string | number | undefined;
   private readonly client: Pick<Ollama, 'systemone'>;
 
   constructor(options: TaggerOptions = {}) {
     this.model = options.model ?? DEFAULT_MODEL;
     this.threshold = options.threshold ?? DEFAULT_THRESHOLD;
     this.maxTags = options.maxTags ?? DEFAULT_MAX_TAGS;
+    this.minTags = options.minTags ?? DEFAULT_MIN_TAGS;
     this.maxChars = options.maxChars;
+    this.keepAlive = options.keepAlive;
     this.client = options.client ?? new Ollama({ host: options.host ?? ollamaHost() });
   }
 
   // Returns every tag with its probability, highest first. `tags` is a tags
-  // map, or just a list of names (for example built at runtime). Of the tags
-  // at or above the threshold, only the `maxTags` most likely are applied.
+  // map, or just a list of names (for example built at runtime). Which tags
+  // are applied follows the threshold, maxTags and minTags (see pickTags).
   async tag(text: string, tags: Tags | string[]): Promise<TagResult[]> {
     const state = this.maxChars ? text.slice(0, this.maxChars) : text;
     const tagMap: Tags = Array.isArray(tags) ? Object.fromEntries(tags.map((name) => [name, null])) : tags;
@@ -123,24 +144,20 @@ export class DecisionTagger {
     const results: TagResult[] = [];
 
     for (const { request, keys } of buildRequests(state, tagMap, this.model)) {
+      if (this.keepAlive !== undefined) {
+        request.keep_alive = this.keepAlive;
+      }
+
       const response = await this.client.systemone(request);
-      results.push(...readAnswers(response, keys, this.threshold));
+      results.push(...readAnswers(response, keys));
     }
 
     results.sort((a, b) => b.probability - a.probability);
 
-    let appliedCount = 0;
+    const applied = pickTags(results, this.threshold, this.maxTags, this.minTags);
 
     for (const result of results) {
-      if (!result.applied) {
-        continue;
-      }
-
-      if (appliedCount < this.maxTags) {
-        appliedCount++;
-      } else {
-        result.applied = false;
-      }
+      result.applied = applied.includes(result.tag);
     }
 
     return results;
@@ -161,6 +178,10 @@ export class DecisionTagger {
       state,
       questions: { choice: { type: 'choice', instructions: question, criteria: options } },
     };
+
+    if (this.keepAlive !== undefined) {
+      request.keep_alive = this.keepAlive;
+    }
 
     const response = await this.client.systemone(request);
     const answer = response.answers.choice;

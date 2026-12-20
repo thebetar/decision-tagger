@@ -5,14 +5,14 @@ Tag text (a note, a summary, a transcript) with tags from a list, using a local
 It answers one yes/no question per tag with a probability, so tagging is fast
 and gives the same result every time. Works as a CLI and as a TypeScript library.
 
-![How it works: text, one yes/no question per tag, the decision model, p(yes) per tag, tags above the threshold](docs/how-it-works.svg)
+![How it works: text → one yes/no question per tag → decision model → p(yes) per tag → tags at or above the threshold, max 3, at least 1](docs/how-it-works.svg)
 
 ## Quick start
 
 Needs Node.js 23.6+ (it runs the `.ts` files directly, no build step) and Ollama.
 
 ```sh
-ollama pull tev1:0.8b               # default model: small, fast, 8K context
+ollama pull tev1:4b                 # default model, 4.6 GB, handles whole posts
 ollama pull nemotron-3.5-decision   # optional, 8B: more careful, much slower
 npm install
 node src/cli.ts --tags examples/tags.json examples/notes/pihole.md
@@ -37,9 +37,10 @@ cat summary.txt | node src/cli.ts --tags examples/tags.json --all --json
 | --- | --- | --- |
 | `-t, --tags <file>` | | JSON tags file |
 | `--tag <name[=description]>` | | add a tag; repeat it |
-| `-m, --model <name>` | `tev1:0.8b` | decision model |
-| `--threshold <p>` | `0.5` | minimum probability to apply a tag |
+| `-m, --model <name>` | `tev1:4b` | decision model |
+| `--threshold <p>` | `0.8` | minimum probability to apply a tag |
 | `--max-tags <n>` | `3` | apply at most n tags, the most likely ones |
+| `--min-tags <n>` | `1` | apply at least n tags, even below the threshold |
 | `--max-chars <n>` | | cut the text first (for models with a short context) |
 | `-a, --all` | | show every tag, not only the applied ones |
 | `--json` | | print JSON |
@@ -52,7 +53,7 @@ so a clear description matters more than the tag name.
 ```ts
 import { DecisionTagger, loadTags } from './src/tagger.ts';
 
-const tagger = new DecisionTagger({ model: 'tev1:0.8b', threshold: 0.8 });
+const tagger = new DecisionTagger(); // tev1:4b, threshold 0.8
 
 // a list built at runtime (from a database, from steno-bot, ...)
 const tags = await tagger.tag(text, ['network', 'ai']);
@@ -67,9 +68,11 @@ const type = await tagger.choose(text, { explainer: 'explains how something work
 // { choice: 'explainer', probabilities: { explainer: 0.83, story: 0.17 } }
 ```
 
-Constructor options: `model` (default `tev1:0.8b`), `host`, `threshold` (default 0.5),
+Constructor options: `model` (default `tev1:4b`), `host`, `threshold` (default 0.8),
 `maxTags` (default 3: of the tags at or above the threshold, only the 3 most likely
-are applied) and `maxChars`. `tag()` takes a `string[]` or a `{ name: description | null }` map and
+are applied), `minTags` (default 1: if no tag passes, the most likely one is applied
+anyway), `maxChars` and `keepAlive` (how long Ollama keeps the model loaded, e.g. `'10m'`;
+the CLI and eval use 10 minutes). `tag()` takes a `string[]` or a `{ name: description | null }` map and
 returns every tag with its probability (multi-label: one yes/no question per tag;
 over 64 tags are split into several requests). `choose()` takes 2–26 options.
 
@@ -80,7 +83,9 @@ prints micro precision, recall and F1, and the mean time per note (after one
 warm-up request). The answer key is the frontmatter `tags:` list of each `.md`
 note, or a labels file (`--labels`). Only tags in the tags file count. `--types`
 also asks a choice question per note (which post type is it?) and prints the
-accuracy and a small confusion count. `--per-tag` adds scores per tag.
+accuracy and a small confusion count. `--thresholds 0.3,0.5,0.8` scores several
+thresholds from one run (the model is asked once per note). `--per-tag` adds scores
+per tag.
 
 ```sh
 node src/eval.ts --tags examples/tags.json examples/notes
@@ -88,55 +93,50 @@ node src/eval.ts --tags examples/tags.json examples/notes
 # my blog: export the site's JSX posts to .md notes (in the git-ignored data/)
 node scripts/export-blogs.ts ../VonkProgrammingSolid/src/data data/blogs
 node src/eval.ts --tags examples/blog-topics.json --types examples/blog-types.json \
-  --labels data/blog-labels.json data/blogs --threshold 0.8
+  --labels data/blog-labels.json data/blogs --thresholds 0.3,0.5,0.8
 ```
 
 ### Results on my blog
 
-Run on 2026-12-19 on a laptop with a 6 GB RTX 4050 (nemotron does not fit fully in
-GPU memory). At most 3 tags per post. Time per post covers every question for it.
+All 39 posts, run on 2026-12-20 on a laptop with a 6 GB RTX 4050, one model at a time.
+8 topics ([blog-topics.json](examples/blog-topics.json), multi-label, 1–3 tags per
+post) and 4 post types ([blog-types.json](examples/blog-types.json), one choice
+question). Claude Haiku labelled the posts against the definitions in those files.
+Each model is asked once per post; the thresholds are scored from that one run, so
+type accuracy and time per post (all questions for one post) are per model.
 
-**New tag set:** 30 posts, 8 topics ([blog-topics.json](examples/blog-topics.json),
-multi-label) and 4 post types ([blog-types.json](examples/blog-types.json), one
-choice question). Claude Haiku labelled the posts against the definitions in those
-two files. "Draft" and "improved" are two versions of the tag descriptions.
-
-| Model | Text | Descriptions | Threshold | Precision | Recall | F1 | Type | ms/post |
+| Model | Size | Text | Threshold | Precision | Recall | F1 | Type | ms/post |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| tev1:0.8b | full post | draft | 0.5 | 41.8% | 82.5% | 55.5% | 73.3% | 418 |
-| tev1:0.8b | full post | draft | 0.8 | 44.9% | 77.5% | 56.9% | 73.3% | 415 |
-| tev1:0.8b | full post | improved | 0.5 | 48.5% | 80.0% | 60.4% | 66.7% | 429 |
-| tev1:0.8b | full post | improved | 0.8 | 58.7% | 67.5% | **62.8%** | 66.7% | 436 |
-| nemotron-3.5-decision | first 1000 chars | improved | 0.3 | 80.6% | 72.5% | 76.3% | 73.3% | 19728 |
-| nemotron-3.5-decision | first 1000 chars | improved | 0.5 | 87.5% | 70.0% | **77.8%** | 73.3% | 19366 |
-| nemotron-3.5-decision | first 1000 chars | improved | 0.8 | **90.0%** | 67.5% | 77.1% | 73.3% | 20255 |
+| tev1:0.8b | 0.8 GB | full post | 0.3 | 45.7% | 88.9% | 60.4% | 69.2% | 453 |
+| | | | 0.5 | 50.6% | 79.6% | 61.9% | | |
+| | | | 0.8 | 60.0% | 66.7% | 63.2% | | |
+| **tev1:4b** | 4.6 GB | full post | 0.3 | 67.1% | 87.0% | 75.8% | **82.1%** | 3587 |
+| | | | 0.5 | 78.0% | 85.2% | 81.4% | | |
+| | | | **0.8** | **95.3%** | 75.9% | **84.5%** | | |
+| nemotron-3.5-decision | 8.9 GB | first 1000 chars | 0.3 | 83.7% | 75.9% | 79.6% | 76.9% | 15473 |
+| | | | 0.5 | 89.1% | 75.9% | 82.0% | | |
+| | | | 0.8 | 90.9% | 74.1% | 81.6% | | |
 
-**Old tag set:** all 39 posts with the 9 tags the site used
-([blog-tags.json](examples/blog-tags.json)); no type question.
+**Min-tags effect** (each model at its best threshold, `--min-tags 0` → default 1):
+tev1:4b 72.1% → 84.5% F1, nemotron 75.3% → 82.0%, tev1:0.8b 64.8% → 63.2%. The big
+models are careful and sometimes apply no tag at all; forcing their top tag fixes that.
 
-| Model | Text | Threshold | Precision | Recall | F1 | ms/post |
-| --- | --- | --- | --- | --- | --- | --- |
-| tev1:0.8b | full post | 0.5 | 62.4% | 74.7% | **68.0%** | 280 |
-| tev1:0.8b | full post | 0.8 | 65.3% | 68.1% | 66.7% | 355 |
-| nemotron-3.5-decision | first 1200 chars | 0.5 | 79.4% | 54.9% | 64.9% | 12312 |
-| nemotron-3.5-decision | first 1200 chars | 0.8 | 86.7% | 42.9% | 57.4% | 19749 |
-
-- **Why tev1 is the default:** nemotron is more accurate (F1 76–78% against 63%), but on
-  this laptop it takes about 20 s per post against 0.4 s (about 45× slower), and it only
-  sees the first ~1000 characters. tev1 tags whole posts in under half a second. Use
-  nemotron with `--max-chars 1000` when accuracy matters more than time.
-- **Better descriptions help:** tev1's F1 rose 5–6 points (55.5 → 60.4, 56.9 → 62.8),
-  mostly because it applied fewer wrong tags. Its type accuracy dropped (73% → 67%): it
-  now calls more project posts an opinion or an explainer.
-- **Max 3 tags helps the small model:** on the old tag set, tev1 at 0.5 went from 60.2%
-  F1 without a limit (an earlier run) to 68.0% with it.
-- **Threshold:** tev1 says yes too easily and does better at 0.8. nemotron hardly changes
-  between 0.3 and 0.8. The old and new tag sets use different posts and answer keys
-  (29 of the 39 old labels are the easy `development`), so compare within a table.
+- **tev1:4b is the default:** it has the best F1 (84.5%) and type accuracy (82%), reads
+  whole posts, fits in the GPU, and is about 4× faster than nemotron (3.6 s against
+  15.5 s per post). tev1:0.8b is 8× faster still, for when speed matters most.
+- **Threshold:** tev1 models say yes too easily, so they do best at 0.8 (tev1:4b then has
+  95% precision). nemotron hardly changes between 0.3 and 0.8.
+- **Post types** are harder than topics: every model mixes up project, opinion and story.
+- **Earlier runs** (not repeated here): on the site's original 9 tags, the best F1 was
+  68%, as vague tags like `guide` and `education` were applied to almost every post.
+  Rewriting the tag descriptions to be concrete, with "not ..." exclusions, raised
+  tev1:0.8b's F1 by 5–6 points.
 
 ## Models and limits
 
-- **tev1:0.8b** (the default) has an 8K context and handles whole blog posts.
+- **tev1:4b** (the default, 4.6 GB) fits fully in a 6 GB GPU and handles whole posts
+  (the longest one is 13.6K characters).
+- **tev1:0.8b** (0.8 GB) is about 8× faster and less accurate; it handles whole posts too.
 - **nemotron-3.5-decision** (8B) needs Ollama 0.40.23 or later. In Ollama it rejects
   a question longer than about 512 tokens (the text plus the question), even though
   its model page lists 128K context, and a larger `num_ctx` does not help. Use

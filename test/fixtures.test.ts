@@ -63,7 +63,7 @@ test('DecisionTagger.tag() on a fixture note: questions, mapping back, sorting, 
   const client = fakeClient();
   const note = notes.find((n) => n.file === 'chatbot-xss.md')!;
 
-  const tagger = new DecisionTagger({ model: 'fake', client });
+  const tagger = new DecisionTagger({ model: 'fake', client, threshold: 0.5 });
   const results = await tagger.tag(note.body, tags);
 
   // A null description uses the tag name.
@@ -88,19 +88,22 @@ test('DecisionTagger.tag() on a fixture note: questions, mapping back, sorting, 
 test('evaluate() scores the fixture notes end to end', async () => {
   const client = fakeClient();
 
-  const tagger = new DecisionTagger({ model: 'fake', client });
+  const tagger = new DecisionTagger({ model: 'fake', client, threshold: 0.5 });
   const result = await evaluate(tagger, notes, tags);
 
   assert.equal(client.sent.length, notes.length + 1); // + 1 warm-up request
-  assert.deepEqual(result.total, { tp: 6, fp: 0, fn: 1 });
-  assert.deepEqual(result.perTag, {
+  const score = result.byThreshold[0]!;
+
+  assert.equal(score.threshold, 0.5);
+  assert.deepEqual(score.total, { tp: 6, fp: 0, fn: 1 });
+  assert.deepEqual(score.perTag, {
     network: { tp: 1, fp: 0, fn: 1 },
     webdevelopment: { tp: 2, fp: 0, fn: 0 },
     security: { tp: 2, fp: 0, fn: 0 },
     ai: { tp: 1, fp: 0, fn: 0 },
   });
 
-  const s = scores(result.total);
+  const s = scores(score.total);
 
   assert.equal(s.precision, 1);
   assert.equal(s.recall, 6 / 7);
@@ -108,7 +111,7 @@ test('evaluate() scores the fixture notes end to end', async () => {
 
 test('DecisionTagger.choose() sends one choice question and returns the pick', async () => {
   const client = fakeClient();
-  const tagger = new DecisionTagger({ model: 'fake', client });
+  const tagger = new DecisionTagger({ model: 'fake', client, threshold: 0.5 });
   const note = notes.find((n) => n.file === 'dns.md')!;
 
   const result = await tagger.choose(note.body, types);
@@ -135,14 +138,32 @@ test('evaluate() with a labels file and types', async () => {
     ],
   );
 
-  const tagger = new DecisionTagger({ model: 'fake', client: fakeClient() });
+  const tagger = new DecisionTagger({ model: 'fake', client: fakeClient(), threshold: 0.5 });
   const result = await evaluate(tagger, labelled, tags, types);
 
-  assert.deepEqual(result.total, { tp: 4, fp: 1, fn: 0 });
+  assert.deepEqual(result.byThreshold[0]?.total, { tp: 4, fp: 1, fn: 0 });
   assert.equal(result.typeCorrect, 2);
   assert.equal(result.typeTotal, 3);
   assert.deepEqual(result.confusion, {
     incident: { project: 1, incident: 1 },
     project: { project: 1 },
   });
+});
+
+test('evaluate() scores several thresholds from one run', async () => {
+  const client = fakeClient();
+  const tagger = new DecisionTagger({ model: 'fake', client, threshold: 0.5 });
+
+  const result = await evaluate(tagger, notes, tags, undefined, [0.5, 0.9]);
+
+  assert.equal(client.sent.length, notes.length + 1); // the model is asked once per note
+  assert.deepEqual(
+    result.byThreshold.map((s) => [s.threshold, s.total]),
+    [
+      [0.5, { tp: 6, fp: 0, fn: 1 }],
+      // At 0.9 only dns (0.93), phishing (0.95) and chatbot-xss (0.91) pass;
+      // css-grid passes nothing, so min 1 tag applies its top tag (0.88).
+      [0.9, { tp: 4, fp: 0, fn: 3 }],
+    ],
+  );
 });

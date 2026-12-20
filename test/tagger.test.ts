@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SystemOneRequest, SystemOneResponse } from 'ollama';
-import { buildRequests, DecisionTagger, describeError, MAX_QUESTIONS, readAnswers, type Tags } from '../src/tagger.ts';
+import { buildRequests, DecisionTagger, describeError, MAX_QUESTIONS, pickTags, readAnswers, type TagResult, type Tags } from '../src/tagger.ts';
 
 function fakeResponse(answers: Record<string, number>): SystemOneResponse {
   const noulAnswers: SystemOneResponse['answers'] = {};
@@ -45,18 +45,18 @@ test('large tag lists are split into requests of at most 64 questions', () => {
   assert.equal(batches[2]?.keys.get('t149'), 'tag-149');
 });
 
-test('readAnswers maps keys back to tags and applies the threshold', () => {
+test('readAnswers maps keys back to tags', () => {
   const keys = new Map([
     ['t0', 'a'],
     ['t1', 'b'],
   ]);
 
-  assert.deepEqual(readAnswers(fakeResponse({ t0: 0.9, t1: 0.5 }), keys, 0.6), [
-    { tag: 'a', probability: 0.9, applied: true },
+  assert.deepEqual(readAnswers(fakeResponse({ t0: 0.9, t1: 0.5 }), keys), [
+    { tag: 'a', probability: 0.9, applied: false },
     { tag: 'b', probability: 0.5, applied: false },
   ]);
 
-  assert.throws(() => readAnswers(fakeResponse({ t0: 0.9 }), keys, 0.5), /tag "b"/);
+  assert.throws(() => readAnswers(fakeResponse({ t0: 0.9 }), keys), /tag "b"/);
 });
 
 test('DecisionTagger.tag() sends every batch and sorts by probability', async () => {
@@ -127,14 +127,47 @@ test('DecisionTagger applies at most maxTags tags, the most likely ones', async 
   };
   const names = ['a', 'b', 'c', 'd', 'e'];
 
-  const byDefault = await new DecisionTagger({ client }).tag('text', names);
+  const byDefault = await new DecisionTagger({ client, threshold: 0.5 }).tag('text', names);
   const appliedByDefault = byDefault.filter((r) => r.applied).map((r) => r.tag);
 
   assert.deepEqual(appliedByDefault, ['b', 'd', 'c']); // default max 3; 'a' (0.6) is dropped
 
-  const two = await new DecisionTagger({ client, maxTags: 2 }).tag('text', names);
+  const two = await new DecisionTagger({ client, threshold: 0.5, maxTags: 2 }).tag('text', names);
   const appliedTwo = two.filter((r) => r.applied).map((r) => r.tag);
 
   assert.deepEqual(appliedTwo, ['b', 'd']);
   assert.equal(two.length, 5); // every tag is still returned
+});
+
+test('pickTags: threshold, at most maxTags, at least minTags', () => {
+  const sorted: TagResult[] = [
+    { tag: 'a', probability: 0.45, applied: false },
+    { tag: 'b', probability: 0.3, applied: false },
+    { tag: 'c', probability: 0.1, applied: false },
+  ];
+
+  assert.deepEqual(pickTags(sorted, 0.2, 3, 1), ['a', 'b']);
+  assert.deepEqual(pickTags(sorted, 0.2, 1, 1), ['a']);
+
+  // Nothing passes 0.5: minTags still applies the most likely tag(s).
+  assert.deepEqual(pickTags(sorted, 0.5, 3, 1), ['a']);
+  assert.deepEqual(pickTags(sorted, 0.5, 3, 2), ['a', 'b']);
+  assert.deepEqual(pickTags(sorted, 0.5, 3, 0), []);
+});
+
+test('DecisionTagger sends keep_alive when it is set', async () => {
+  const sent: SystemOneRequest[] = [];
+  const client = {
+    systemone: async (request: SystemOneRequest) => {
+      sent.push(request);
+
+      return fakeResponse({ t0: 0.9 });
+    },
+  };
+
+  await new DecisionTagger({ client, keepAlive: '10m' }).tag('text', ['a']);
+  await new DecisionTagger({ client }).tag('text', ['a']);
+
+  assert.equal(sent[0]?.keep_alive, '10m');
+  assert.equal(sent[1]?.keep_alive, undefined);
 });

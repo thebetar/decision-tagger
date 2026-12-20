@@ -4,7 +4,7 @@
 import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { text as readStream } from 'node:stream/consumers';
-import { DecisionTagger, DEFAULT_MAX_TAGS, DEFAULT_MODEL, DEFAULT_THRESHOLD, describeError, loadTags, ollamaHost, type Tags } from './tagger.ts';
+import { DecisionTagger, DEFAULT_MAX_TAGS, DEFAULT_MIN_TAGS, DEFAULT_MODEL, DEFAULT_THRESHOLD, describeError, loadTags, ollamaHost, type Tags } from './tagger.ts';
 
 const HELP = `Tags text with a local decision model in Ollama.
 
@@ -19,7 +19,8 @@ Options:
   -m, --model <name>      Decision model (default: ${DEFAULT_MODEL})
       --threshold <p>     Minimum probability to apply a tag (default: ${DEFAULT_THRESHOLD})
       --max-tags <n>      Apply at most n tags, the most likely ones (default: ${DEFAULT_MAX_TAGS})
-      --max-chars <n>     Cut the text to n characters first (e.g. 1200 for nemotron)
+      --min-tags <n>      Apply at least n tags, even below the threshold (default: ${DEFAULT_MIN_TAGS})
+      --max-chars <n>     Cut the text to n characters first (e.g. 1000 for nemotron)
   -a, --all               Show every tag, not only the applied ones
       --json              Print JSON
   -h, --help              Show this help
@@ -42,6 +43,7 @@ async function main(): Promise<number> {
       model: { type: 'string', short: 'm', default: DEFAULT_MODEL },
       threshold: { type: 'string', default: String(DEFAULT_THRESHOLD) },
       'max-tags': { type: 'string', default: String(DEFAULT_MAX_TAGS) },
+      'min-tags': { type: 'string', default: String(DEFAULT_MIN_TAGS) },
       'max-chars': { type: 'string' },
       all: { type: 'boolean', short: 'a', default: false },
       json: { type: 'boolean', default: false },
@@ -71,6 +73,12 @@ async function main(): Promise<number> {
 
   if (!(Number.isInteger(maxTags) && maxTags > 0)) {
     return usageError('--max-tags must be a positive whole number.');
+  }
+
+  const minTags = Number(values['min-tags']);
+
+  if (!(Number.isInteger(minTags) && minTags >= 0)) {
+    return usageError('--min-tags must be 0 or a positive whole number.');
   }
 
   const maxChars = values['max-chars'] === undefined ? undefined : Number(values['max-chars']);
@@ -110,7 +118,7 @@ async function main(): Promise<number> {
 
   // Ask the model.
   const host = ollamaHost();
-  const tagger = new DecisionTagger({ model: values.model, host, threshold, maxTags, maxChars });
+  const tagger = new DecisionTagger({ model: values.model, host, threshold, maxTags, minTags, maxChars, keepAlive: '10m' });
   let results;
 
   try {
