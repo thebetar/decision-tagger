@@ -171,6 +171,33 @@ So a high probability is a good sign: at 0.95 or higher the top tag is right in 
 suggestions to choose from. When nobody checks the tags, use 0.95 with `--min-tags 0`:
 tev1:4b is then right 90% of the time, but leaves 60 of the 130 notes without a tag.
 
+### How it was tested
+
+1. **Sample:** 130 random notes of 300 to 12,000 characters, spread over all 13 categories.
+2. **First answer key:** categories that a script had derived from each note's existing
+   tags. Both bigger models disagreed with it on 34 notes, and gave the same other answer
+   on 30 of those, so the key itself looked wrong.
+3. **Second answer key:** 13 Claude Haiku subagents read 10 notes each, without seeing the
+   old category or the models' answers. They picked another category for 41 of the 130
+   notes; for 21 of those, the old one was still their second choice.
+4. **Scoring:** each model ran once per note and every probability was saved, so the new
+   key and all thresholds were scored without running the models again.
+
+| Model | Right category first, first key | Second key |
+| --- | --- | --- |
+| tev1:0.8b | 62% | 78% |
+| tev1:4b | 66% | 80% |
+| nemotron-3.5-decision | 72% | 84% |
+
+**Good to know:**
+
+- Nemotron got at most 1000 characters per note (less for 8 notes that did not fit) and
+  4 tags per request, because of the limits below. The tev1 models got the full note and
+  all 13 tags at once.
+- The second key is Haiku's judgement, not a human's. Some notes fit two categories
+  equally well, so 100% is not a realistic score.
+- With 130 notes, a gap of a few points between two models can be chance.
+
 ## Models and limits
 
 - **tev1:4b** (the default, 4.6 GB) fits almost fully in a 6 GB GPU and handles whole notes
