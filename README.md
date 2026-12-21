@@ -106,29 +106,35 @@ over 64 tags are split into several requests). `choose()` takes 2–26 options.
 
 ## Results
 
-Tested on 39 longer texts (articles) with 8 topic tags, at most 3 tags per text, each
-model at its best threshold, on a laptop with a 6 GB RTX 4050. Claude Haiku made the
-answer key.
+Tested on 130 of my own notes, 10 for each of 13 categories (`infrastructure`,
+`frontend`, `ai`, `business`, `life`, ...). Every note already had one category, and
+the test is how often the model finds it. Run on a laptop with a 6 GB RTX 4050.
 
-| Model | Size | Text | Threshold | Precision | Recall | F1 | Time per text |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| tev1:0.8b | 0.8 GB | full | 0.8 | 60.0% | 66.7% | 63.2% | 0.5 s |
-| **tev1:4b** | 4.6 GB | full | 0.8 | **95.3%** | 75.9% | **84.5%** | 3.6 s |
-| nemotron-3.5-decision | 8.9 GB | first 1000 chars | 0.5 | 89.1% | 75.9% | 82.0% | 15.5 s |
+| Model | Size | Text used | Right category first | In the top 3 | Time per note |
+| --- | --- | --- | --- | --- | --- |
+| tev1:0.8b | 0.8 GB | full note | 62% | 88% | 0.3 s |
+| **tev1:4b** (default) | 4.6 GB | full note | 66% | 91% | 1.8 s |
+| nemotron-3.5-decision | 8.9 GB | first 1000 chars or less | **72%** | **94%** | 9.7 s |
 
-**tev1:4b is the default:** it scores best, reads the whole text, and is about 4× faster
-than nemotron. The time covers all questions for one text, including one extra
-question about the type of text.
+- **Nemotron scores highest on notes,** but it is about 5× slower than tev1:4b, and
+  the lead is small: 7 notes out of 130, which can still be chance.
+- **tev1:4b stays the default:** it is close, much faster, and reads the whole note.
+- **Most misses are between categories that overlap,** such as `security` or `tools`
+  against `infrastructure`. Clear descriptions help most there.
+- **On longer texts tev1:4b did better:** on 39 articles with 8 topics (answer key made
+  by Claude Haiku), F1 was 84.5% for tev1:4b, 82.0% for nemotron and 63.2% for tev1:0.8b.
 
 ## Models and limits
 
-- **tev1:4b** (the default, 4.6 GB) fits fully in a 6 GB GPU and handles whole notes
+- **tev1:4b** (the default, 4.6 GB) fits almost fully in a 6 GB GPU and handles whole notes
   (tested up to 13.6K characters).
-- **tev1:0.8b** (0.8 GB) is about 8× faster and less accurate; it handles whole notes too.
+- **tev1:0.8b** (0.8 GB) is 6–8× faster and less accurate; it handles whole notes too.
 - **nemotron-3.5-decision** (8B) needs Ollama 0.40.23 or later. In Ollama it rejects
   a question longer than about 512 tokens (the text plus the question), even though
   its model page lists 128K context, and a larger `num_ctx` does not help. Use
-  `--max-chars 1000` with it (long tag descriptions take part of the budget).
+  `--max-chars 1000` with it, or less for notes full of code or symbols (they have
+  more tokens per character). With many tags at once it can also fail with "Context
+  size has been exceeded"; then ask fewer tags per call.
 - **Probabilities only compare the options you gave.** p(yes) says how the model
   leans between yes and no for that question. It is not a calibrated confidence,
   and different models are not on the same scale, so tune the threshold per model.
