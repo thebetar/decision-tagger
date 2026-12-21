@@ -106,23 +106,26 @@ over 64 tags are split into several requests). `choose()` takes 2–26 options.
 
 ## Results
 
-Tested on 130 of my own notes, 10 for each of 13 categories (`infrastructure`,
-`frontend`, `ai`, `business`, `life`, ...). Every note already had one category, and
-the test is how often the model finds it. Run on a laptop with a 6 GB RTX 4050.
+Tested on 130 of my own notes with 13 categories (`infrastructure`, `frontend`, `ai`,
+`business`, `life`, ...). Claude Haiku read every note and picked the best category as
+the answer key, without seeing the models' answers. The test is how often a model picks
+the same one. Run on a laptop with a 6 GB RTX 4050.
 
 | Model | Size | Text used | Right category first | In the top 3 | Time per note |
 | --- | --- | --- | --- | --- | --- |
-| tev1:0.8b | 0.8 GB | full note | 62% | 88% | 0.3 s |
-| **tev1:4b** (default) | 4.6 GB | full note | 66% | 91% | 1.8 s |
-| nemotron-3.5-decision | 8.9 GB | first 1000 chars or less | **72%** | **94%** | 9.7 s |
+| tev1:0.8b | 0.8 GB | full note | 78% | 98% | 0.3 s |
+| **tev1:4b** (default) | 4.6 GB | full note | 80% | 96% | 1.8 s |
+| nemotron-3.5-decision | 8.9 GB | first 1000 chars or less | **84%** | **98%** | 9.7 s |
 
-- **Nemotron scores highest on notes,** but it is about 5× slower than tev1:4b, and
-  the lead is small: 7 notes out of 130, which can still be chance.
-- **tev1:4b stays the default:** it is close, much faster, and reads the whole note.
-- **Most misses are between categories that overlap,** such as `security` or `tools`
-  against `infrastructure`. Clear descriptions help most there.
-- **On longer texts tev1:4b did better:** on 39 articles with 8 topics (answer key made
-  by Claude Haiku), F1 was 84.5% for tev1:4b, 82.0% for nemotron and 63.2% for tev1:0.8b.
+- **The models are close.** Nemotron is first by 5 notes out of 130, which can be chance,
+  and takes about 5× longer than tev1:4b.
+- **tev1:0.8b is surprisingly good** at putting the right category first, but it applies
+  more wrong tags next to it (see the thresholds below).
+- **tev1:4b stays the default:** it is fast, reads the whole note, and did best on longer
+  texts: on 39 articles with 8 topics, F1 was 84.5%, against 82.0% for nemotron and
+  63.2% for tev1:0.8b.
+- **The answer key matters.** An earlier key, made by a script from existing tags, had
+  wrong answers in it and made every model look 12 to 16 points worse.
 
 ### Threshold and confidence
 
@@ -133,21 +136,21 @@ one right category, so every extra tag counts as wrong, even a reasonable one.
 
 | Model | Threshold | Precision | Recall | F1 | Tags per note | Notes where no tag passed |
 | --- | --- | --- | --- | --- | --- | --- |
-| tev1:0.8b | 0.3 | 39% | 81% | 52% | 2.1 | 4 |
-|  | 0.5 | 45% | 76% | 57% | 1.7 | 13 |
-|  | 0.8 | 54% | 65% | 59% | 1.2 | 34 |
-|  | 0.95 | 61% | 63% | 62% | 1.0 | 58 |
-| tev1:4b | 0.3 | 44% | 81% | 57% | 1.8 | 5 |
-|  | 0.5 | 50% | 78% | 61% | 1.6 | 9 |
-|  | 0.8 | 59% | 72% | 65% | 1.2 | 30 |
-|  | 0.95 | 66% | 68% | 67% | 1.0 | 60 |
-| nemotron-3.5-decision | 0.3 | 61% | 78% | 69% | 1.3 | 17 |
-|  | 0.5 | 65% | 78% | 71% | 1.2 | 23 |
-|  | 0.8 | 70% | 78% | 73% | 1.1 | 37 |
-|  | 0.95 | 70% | 74% | 72% | 1.1 | 54 |
+| tev1:0.8b | 0.3 | 44% | 93% | 60% | 2.1 | 4 |
+| | 0.5 | 53% | 89% | 67% | 1.7 | 13 |
+| | 0.8 | 66% | 80% | 72% | 1.2 | 34 |
+| | 0.95 | 75% | 78% | 76% | 1.0 | 58 |
+| tev1:4b | 0.3 | 50% | 92% | 64% | 1.8 | 5 |
+| | 0.5 | 58% | 90% | 70% | 1.6 | 9 |
+| | 0.8 | 69% | 84% | 75% | 1.2 | 30 |
+| | 0.95 | 79% | 81% | 80% | 1.0 | 60 |
+| nemotron-3.5-decision | 0.3 | 70% | 89% | 78% | 1.3 | 17 |
+| | 0.5 | 75% | 89% | 81% | 1.2 | 23 |
+| | 0.8 | 78% | 87% | 82% | 1.1 | 37 |
+| | 0.95 | 81% | 85% | 83% | 1.1 | 54 |
 
 - **A higher threshold gives fewer but better tags.** For tev1:4b, going from 0.3 to 0.95
-  lifts precision from 44% to 66% and lowers recall from 81% to 68%.
+  lifts precision from 50% to 79% and lowers recall from 92% to 81%.
 - **Nemotron is pickier.** At 0.3 it applies 1.3 tags per note, where the tev1 models
   apply about 2, and its F1 changes much less with the threshold.
 - **At a high threshold often nothing passes.** The top tag is then applied anyway
@@ -157,16 +160,16 @@ How often the top tag is right, by how sure the model is:
 
 | Model | p(yes) 0.95 or higher | p(yes) below 0.95 |
 | --- | --- | --- |
-| tev1:0.8b | 75% of 72 notes | 47% of 58 notes |
-| tev1:4b | 79% of 70 notes | 52% of 60 notes |
-| nemotron-3.5-decision | 80% of 76 notes | 59% of 54 notes |
+| tev1:0.8b | 89% of 72 notes | 64% of 58 notes |
+| tev1:4b | 93% of 70 notes | 65% of 60 notes |
+| nemotron-3.5-decision | 93% of 76 notes | 70% of 54 notes |
 
-So the probability is a useful signal but not a percentage: at 0.95 or higher, the top
-tag is right in 75–80% of notes, not 95%. Below that it is worth a second look.
+So a high probability is a good sign: at 0.95 or higher the top tag is right in about
+9 of 10 notes. Below that it is worth a second look.
 
 **Which one to pick:** 0.8 (the default) is a good middle. Use 0.3–0.5 when you want
 suggestions to choose from. When nobody checks the tags, use 0.95 with `--min-tags 0`:
-tev1:4b is then right 78% of the time, but leaves 60 of the 130 notes without a tag.
+tev1:4b is then right 90% of the time, but leaves 60 of the 130 notes without a tag.
 
 ## Models and limits
 
