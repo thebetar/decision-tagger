@@ -4,7 +4,9 @@
 import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { text as readStream } from 'node:stream/consumers';
-import { DecisionTagger, DEFAULT_MAX_TAGS, DEFAULT_MIN_TAGS, DEFAULT_MODEL, DEFAULT_THRESHOLD, describeError, loadTags, ollamaHost, type Tags } from './tagger.ts';
+import { DecisionTagger, DEFAULT_MAX_TAGS, DEFAULT_MIN_TAGS, DEFAULT_MODEL, DEFAULT_THRESHOLD, DEFAULT_TIMEOUT_MS, describeError, loadTags, ollamaHost, type Tags } from './tagger.ts';
+import { parseProbability, parseWhole, UsageError } from './args.ts';
+import { splitFrontmatter } from './note.ts';
 
 const HELP = `Tags text with a local decision model in Ollama.
 
@@ -21,9 +23,15 @@ Options:
       --max-tags <n>      Apply at most n tags, the most likely ones (default: ${DEFAULT_MAX_TAGS})
       --min-tags <n>      Apply at least n tags, even below the threshold (default: ${DEFAULT_MIN_TAGS})
       --max-chars <n>     Cut the text to n characters first (e.g. 1000 for nemotron)
+      --criteria          Experimental: send the "; not ..." part of a description
+                          as the meaning of "no" instead of in the question
+      --timeout <s>       Give up on a request after s seconds (default: ${DEFAULT_TIMEOUT_MS / 1000})
   -a, --all               Show every tag, not only the applied ones
       --json              Print JSON
   -h, --help              Show this help
+
+YAML frontmatter at the top of the text is not sent to the model.
+A tag marked ~ is below the threshold, and only applied because of --min-tags.
 
 Environment:
   OLLAMA_HOST             Where Ollama runs (default: http://127.0.0.1:11434)`;
@@ -45,6 +53,8 @@ async function main(): Promise<number> {
       'max-tags': { type: 'string', default: String(DEFAULT_MAX_TAGS) },
       'min-tags': { type: 'string', default: String(DEFAULT_MIN_TAGS) },
       'max-chars': { type: 'string' },
+      criteria: { type: 'boolean', default: false },
+      timeout: { type: 'string', default: String(DEFAULT_TIMEOUT_MS / 1000) },
       all: { type: 'boolean', short: 'a', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -63,29 +73,11 @@ async function main(): Promise<number> {
     return usageError('Give --tags <file> or at least one --tag.\n\n' + HELP);
   }
 
-  const threshold = Number(values.threshold);
-
-  if (!(threshold >= 0 && threshold <= 1)) {
-    return usageError('--threshold must be between 0 and 1.');
-  }
-
-  const maxTags = Number(values['max-tags']);
-
-  if (!(Number.isInteger(maxTags) && maxTags > 0)) {
-    return usageError('--max-tags must be a positive whole number.');
-  }
-
-  const minTags = Number(values['min-tags']);
-
-  if (!(Number.isInteger(minTags) && minTags >= 0)) {
-    return usageError('--min-tags must be 0 or a positive whole number.');
-  }
-
-  const maxChars = values['max-chars'] === undefined ? undefined : Number(values['max-chars']);
-
-  if (maxChars !== undefined && !(Number.isInteger(maxChars) && maxChars > 0)) {
-    return usageError('--max-chars must be a positive whole number.');
-  }
+  const threshold = parseProbability('--threshold', values.threshold);
+  const maxTags = parseWhole('--max-tags', values['max-tags'], 1);
+  const minTags = parseWhole('--min-tags', values['min-tags'], 0);
+  const maxChars = values['max-chars'] === undefined ? undefined : parseWhole('--max-chars', values['max-chars'], 1);
+  const timeoutMs = parseWhole('--timeout', values.timeout, 1) * 1000;
 
   if (positionals.length > 1) {
     return usageError('Give at most one file.');
@@ -108,9 +100,9 @@ async function main(): Promise<number> {
     tags[name.trim()] = description.length > 0 ? description.join('=').trim() : null;
   }
 
-  // Read the text.
+  // Read the text, without frontmatter: its tags would give the model the answer.
   const file = positionals[0];
-  const input = file ? await readFile(file, 'utf8') : await readStream(process.stdin);
+  const { body: input } = splitFrontmatter(file ? await readFile(file, 'utf8') : await readStream(process.stdin));
 
   if (!input.trim()) {
     return usageError('The text is empty.');
@@ -118,7 +110,7 @@ async function main(): Promise<number> {
 
   // Ask the model.
   const host = ollamaHost();
-  const tagger = new DecisionTagger({ model: values.model, host, threshold, maxTags, minTags, maxChars, keepAlive: '10m' });
+  const tagger = new DecisionTagger({ model: values.model, host, threshold, maxTags, minTags, maxChars, criteria: values.criteria, timeoutMs, keepAlive: '10m' });
   let results;
 
   try {
@@ -138,7 +130,7 @@ async function main(): Promise<number> {
     console.log(`No tag reached the threshold of ${threshold}. Use --all to see every probability.`);
   } else {
     for (const r of shown) {
-      const mark = r.applied ? '✓' : ' ';
+      const mark = r.forced ? '~' : r.applied ? '✓' : ' ';
       console.log(`${mark} ${r.probability.toFixed(3)}  ${r.tag}`);
     }
   }
@@ -152,6 +144,6 @@ main().then(
   },
   (error) => {
     console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
+    process.exitCode = error instanceof UsageError ? 2 : 1;
   },
 );

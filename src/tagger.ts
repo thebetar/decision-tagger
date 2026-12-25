@@ -2,7 +2,7 @@
 // question, and the answer is the model's probability of "yes".
 
 import { Ollama } from 'ollama';
-import type { SystemOneRequest, SystemOneResponse } from 'ollama';
+import type { SystemOneNoulQuestion, SystemOneRequest, SystemOneResponse } from 'ollama';
 import { readFile } from 'node:fs/promises';
 
 export const DEFAULT_MODEL = 'tev1:4b';
@@ -10,6 +10,7 @@ export const DEFAULT_THRESHOLD = 0.8;
 export const DEFAULT_MAX_TAGS = 3;
 export const DEFAULT_MIN_TAGS = 1;
 export const DEFAULT_HOST = 'http://127.0.0.1:11434';
+export const DEFAULT_TIMEOUT_MS = 120_000; // per request, including loading the model
 export const MAX_QUESTIONS = 64; // per System One request
 
 // Tag name -> description. A null description means "use the name".
@@ -19,6 +20,7 @@ export interface TagResult {
   tag: string;
   probability: number; // p(text is about this tag)
   applied: boolean; // see pickTags()
+  forced: boolean; // applied only because of minTags: it is below the threshold
 }
 
 export interface ChoiceResult {
@@ -34,6 +36,8 @@ export interface TaggerOptions {
   minTags?: number; // apply at least this many tags, even below the threshold
   keepAlive?: string | number; // how long Ollama keeps the model loaded, e.g. '10m'
   maxChars?: number; // cut the text to this many characters (small models have short contexts)
+  criteria?: boolean; // experimental: see buildQuestion()
+  timeoutMs?: number; // give up on a request after this long
   client?: Pick<Ollama, 'systemone'>; // tests pass a fake client here
 }
 
@@ -62,9 +66,26 @@ export async function loadTags(path: string): Promise<Tags> {
   return tags as Tags;
 }
 
+// One yes/no question for a tag. With `criteria`, the "; not ..." part of a
+// description moves out of the question and into the meaning of "no".
+export function buildQuestion(tag: string, description: string | null, criteria = false): SystemOneNoulQuestion {
+  const full = description ?? tag;
+  const [, about, not] = /^(.+?);\s*not\s+(.+)$/s.exec(full) ?? [];
+
+  if (!criteria || !about || !not) {
+    return { type: 'noul', instructions: `Is this text about ${full}?` };
+  }
+
+  return {
+    type: 'noul',
+    instructions: `Is this text about ${about}?`,
+    criteria: { true: `The text is about ${about}`, false: `The text is about something else, such as ${not}` },
+  };
+}
+
 // Question names must be short ASCII, so tags get the keys t0, t1, ... and are
 // split into requests of at most MAX_QUESTIONS questions.
-export function buildRequests(text: string, tags: Tags, model: string) {
+export function buildRequests(text: string, tags: Tags, model: string, criteria = false) {
   const entries = Object.entries(tags);
   const batches: { request: SystemOneRequest; keys: Map<string, string> }[] = [];
 
@@ -75,7 +96,7 @@ export function buildRequests(text: string, tags: Tags, model: string) {
     entries.slice(start, start + MAX_QUESTIONS).forEach(([tag, description], i) => {
       const key = `t${start + i}`;
       keys.set(key, tag);
-      questions[key] = { type: 'noul', instructions: `Is this text about ${description ?? tag}?` };
+      questions[key] = buildQuestion(tag, description, criteria);
     });
 
     batches.push({ request: { model, state: text, questions }, keys });
@@ -84,7 +105,7 @@ export function buildRequests(text: string, tags: Tags, model: string) {
   return batches;
 }
 
-// Reads p(yes) per tag. `applied` is set later, by pickTags().
+// Reads p(yes) per tag. `applied` and `forced` are set later, by tag().
 export function readAnswers(response: SystemOneResponse, keys: Map<string, string>): TagResult[] {
   const results: TagResult[] = [];
 
@@ -95,7 +116,7 @@ export function readAnswers(response: SystemOneResponse, keys: Map<string, strin
       throw new Error(`The model gave no yes/no answer for tag "${tag}".`);
     }
 
-    results.push({ tag, probability: answer.noul, applied: false });
+    results.push({ tag, probability: answer.noul, applied: false, forced: false });
   }
 
   return results;
@@ -114,6 +135,15 @@ export function pickTags(sorted: TagResult[], threshold: number, maxTags: number
   return passing.map((r) => r.tag);
 }
 
+// A fetch that gives up after `ms`.
+function fetchWithTimeout(ms: number): typeof fetch {
+  return (input, init) => {
+    const timeout = AbortSignal.timeout(ms);
+
+    return fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
+  };
+}
+
 // A decision model in Ollama that tags text.
 export class DecisionTagger {
   readonly model: string;
@@ -122,6 +152,7 @@ export class DecisionTagger {
   readonly minTags: number;
   readonly maxChars: number | undefined;
   readonly keepAlive: string | number | undefined;
+  readonly criteria: boolean;
   private readonly client: Pick<Ollama, 'systemone'>;
 
   constructor(options: TaggerOptions = {}) {
@@ -131,7 +162,13 @@ export class DecisionTagger {
     this.minTags = options.minTags ?? DEFAULT_MIN_TAGS;
     this.maxChars = options.maxChars;
     this.keepAlive = options.keepAlive;
-    this.client = options.client ?? new Ollama({ host: options.host ?? ollamaHost() });
+    this.criteria = options.criteria ?? false;
+    this.client =
+      options.client ??
+      new Ollama({
+        host: options.host ?? ollamaHost(),
+        fetch: fetchWithTimeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      });
   }
 
   // Returns every tag with its probability, highest first. `tags` is a tags
@@ -143,7 +180,7 @@ export class DecisionTagger {
 
     const results: TagResult[] = [];
 
-    for (const { request, keys } of buildRequests(state, tagMap, this.model)) {
+    for (const { request, keys } of buildRequests(state, tagMap, this.model, this.criteria)) {
       if (this.keepAlive !== undefined) {
         request.keep_alive = this.keepAlive;
       }
@@ -158,6 +195,7 @@ export class DecisionTagger {
 
     for (const result of results) {
       result.applied = applied.includes(result.tag);
+      result.forced = result.applied && result.probability < this.threshold;
     }
 
     return results;
@@ -204,6 +242,10 @@ const CONNECTION_ERROR_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREA
 // Turns errors from Ollama into a message a person can act on.
 export function describeError(error: unknown, model: string, host: string): string {
   const message = error instanceof Error ? error.message : String(error);
+
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    return `Ollama at ${host} did not answer in time.\nLoading a big model can take a while: try again, or raise --timeout.`;
+  }
 
   // Node's fetch fails with "fetch failed" and puts the network error in `cause`.
   const cause = error instanceof Error ? error.cause : undefined;

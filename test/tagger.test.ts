@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SystemOneRequest, SystemOneResponse } from 'ollama';
-import { buildRequests, DecisionTagger, describeError, MAX_QUESTIONS, pickTags, readAnswers, type TagResult, type Tags } from '../src/tagger.ts';
+import { buildQuestion, buildRequests, DecisionTagger, describeError, MAX_QUESTIONS, pickTags, readAnswers, type TagResult, type Tags } from '../src/tagger.ts';
 
 function fakeResponse(answers: Record<string, number>): SystemOneResponse {
   const noulAnswers: SystemOneResponse['answers'] = {};
@@ -52,8 +52,8 @@ test('readAnswers maps keys back to tags', () => {
   ]);
 
   assert.deepEqual(readAnswers(fakeResponse({ t0: 0.9, t1: 0.5 }), keys), [
-    { tag: 'a', probability: 0.9, applied: false },
-    { tag: 'b', probability: 0.5, applied: false },
+    { tag: 'a', probability: 0.9, applied: false, forced: false },
+    { tag: 'b', probability: 0.5, applied: false, forced: false },
   ]);
 
   assert.throws(() => readAnswers(fakeResponse({ t0: 0.9 }), keys), /tag "b"/);
@@ -86,7 +86,7 @@ test('DecisionTagger.tag() sends every batch and sorts by probability', async ()
 
   assert.equal(sent.length, 2);
   assert.equal(results.length, 70);
-  assert.deepEqual(results[0], { tag: 'tag-65', probability: 0.99, applied: true });
+  assert.deepEqual(results[0], { tag: 'tag-65', probability: 0.99, applied: true, forced: false });
   assert.equal(results.filter((r) => r.applied).length, 1);
 });
 
@@ -141,9 +141,9 @@ test('DecisionTagger applies at most maxTags tags, the most likely ones', async 
 
 test('pickTags: threshold, at most maxTags, at least minTags', () => {
   const sorted: TagResult[] = [
-    { tag: 'a', probability: 0.45, applied: false },
-    { tag: 'b', probability: 0.3, applied: false },
-    { tag: 'c', probability: 0.1, applied: false },
+    { tag: 'a', probability: 0.45, applied: false, forced: false },
+    { tag: 'b', probability: 0.3, applied: false, forced: false },
+    { tag: 'c', probability: 0.1, applied: false, forced: false },
   ];
 
   assert.deepEqual(pickTags(sorted, 0.2, 3, 1), ['a', 'b']);
@@ -170,4 +170,34 @@ test('DecisionTagger sends keep_alive when it is set', async () => {
 
   assert.equal(sent[0]?.keep_alive, '10m');
   assert.equal(sent[1]?.keep_alive, undefined);
+});
+
+test('a tag applied only because of minTags is marked as forced', async () => {
+  const client = { systemone: async () => fakeResponse({ t0: 0.4, t1: 0.2 }) };
+  const results = await new DecisionTagger({ client, threshold: 0.5 }).tag('text', ['a', 'b']);
+
+  assert.deepEqual(results, [
+    { tag: 'a', probability: 0.4, applied: true, forced: true },
+    { tag: 'b', probability: 0.2, applied: false, forced: false },
+  ]);
+});
+
+test('buildQuestion: criteria move the "; not" part out of the question', () => {
+  const description = 'networks, such as DNS; not server hosting';
+
+  assert.deepEqual(buildQuestion('network', description), {
+    type: 'noul',
+    instructions: 'Is this text about networks, such as DNS; not server hosting?',
+  });
+  assert.deepEqual(buildQuestion('network', description, true), {
+    type: 'noul',
+    instructions: 'Is this text about networks, such as DNS?',
+    criteria: {
+      true: 'The text is about networks, such as DNS',
+      false: 'The text is about something else, such as server hosting',
+    },
+  });
+
+  // Nothing to move: the question stays the same.
+  assert.deepEqual(buildQuestion('ai', null, true), buildQuestion('ai', null));
 });

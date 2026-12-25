@@ -4,11 +4,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import type { SystemOneRequest, SystemOneResponse } from 'ollama';
 import { DecisionTagger, loadTags, type ChoiceResult } from '../src/tagger.ts';
-import { evaluate, loadNotes, scores, type Labels } from '../src/evaluate.ts';
+import { askNotes, loadNotes, parseRecords, scoreRecords, scores, type Labels } from '../src/evaluate.ts';
 
-const dir = new URL('fixtures/', import.meta.url).pathname;
+const dir = fileURLToPath(new URL('fixtures/', import.meta.url));
 
 const responses: Record<string, SystemOneResponse> = JSON.parse(await readFile(dir + 'responses.json', 'utf8'));
 const choices: Record<string, ChoiceResult> = JSON.parse(await readFile(dir + 'choices.json', 'utf8'));
@@ -16,6 +17,7 @@ const labels: Labels = JSON.parse(await readFile(dir + 'labels.json', 'utf8'));
 const tags = await loadTags(dir + 'tags.json');
 const types = await loadTags(dir + 'types.json');
 const notes = await loadNotes(dir + 'notes', tags);
+const limits = { maxTags: 3, minTags: 1 };
 
 // Finds the note by its text and answers with that note's canned response:
 // responses.json for the tag questions, choices.json for a choice question.
@@ -85,11 +87,12 @@ test('DecisionTagger.tag() on a fixture note: questions, mapping back, sorting, 
   assert.deepEqual(applied, ['ai', 'security']);
 });
 
-test('evaluate() scores the fixture notes end to end', async () => {
+test('askNotes() and scoreRecords() score the fixture notes end to end', async () => {
   const client = fakeClient();
 
   const tagger = new DecisionTagger({ model: 'fake', client, threshold: 0.5 });
-  const result = await evaluate(tagger, notes, tags);
+  const records = await askNotes(tagger, notes, tags);
+  const result = scoreRecords(records, notes, tags, { ...limits, thresholds: [0.5] });
 
   assert.equal(client.sent.length, notes.length + 1); // + 1 warm-up request
   const score = result.byThreshold[0]!;
@@ -125,7 +128,7 @@ test('DecisionTagger.choose() sends one choice question and returns the pick', a
   await assert.rejects(tagger.choose(note.body, { only: null }), /2 to 26 options/);
 });
 
-test('evaluate() with a labels file and types', async () => {
+test('scoreRecords() with a labels file and types', async () => {
   const labelled = await loadNotes(dir + 'notes', tags, labels);
 
   // Only the notes in labels.json, with the labels as the answer key.
@@ -139,22 +142,23 @@ test('evaluate() with a labels file and types', async () => {
   );
 
   const tagger = new DecisionTagger({ model: 'fake', client: fakeClient(), threshold: 0.5 });
-  const result = await evaluate(tagger, labelled, tags, types);
+  const records = await askNotes(tagger, labelled, tags, { types });
+  const result = scoreRecords(records, labelled, tags, { ...limits, thresholds: [0.5] });
 
   assert.deepEqual(result.byThreshold[0]?.total, { tp: 4, fp: 1, fn: 0 });
-  assert.equal(result.typeCorrect, 2);
-  assert.equal(result.typeTotal, 3);
+  assert.deepEqual(result.type, { right: 2, total: 3 });
   assert.deepEqual(result.confusion, {
     incident: { project: 1, incident: 1 },
     project: { project: 1 },
   });
 });
 
-test('evaluate() scores several thresholds from one run', async () => {
+test('scoreRecords() scores several thresholds from one run', async () => {
   const client = fakeClient();
   const tagger = new DecisionTagger({ model: 'fake', client, threshold: 0.5 });
 
-  const result = await evaluate(tagger, notes, tags, undefined, [0.5, 0.9]);
+  const records = await askNotes(tagger, notes, tags);
+  const result = scoreRecords(records, notes, tags, { ...limits, thresholds: [0.5, 0.9] });
 
   assert.equal(client.sent.length, notes.length + 1); // the model is asked once per note
   assert.deepEqual(
@@ -166,4 +170,61 @@ test('evaluate() scores several thresholds from one run', async () => {
       [0.9, { tp: 4, fp: 0, fn: 3 }],
     ],
   );
+  assert.deepEqual(
+    result.byThreshold.map((s) => [s.applied, s.nonePassed]),
+    [
+      [6, 0],
+      [4, 1],
+    ],
+  );
+});
+
+test('scoreRecords(): top tag, top 3, confidence and saved records', () => {
+  const answers = [
+    { file: 'a.md', expected: ['network'], body: '' },
+    { file: 'b.md', expected: ['ai'], body: '' },
+    { file: 'c.md', expected: [], body: '' }, // no answer: only counted in the thresholds
+  ];
+  const lines = [
+    { model: 'm', file: 'a.md', ms: 10, category: 'network', probabilities: { network: 0.97, webdevelopment: 0.1, security: 0.2, ai: 0.3 } },
+    { model: 'm', file: 'b.md', ms: 30, category: 'ai', probabilities: { network: 0.9, webdevelopment: 0.1, security: 0.8, ai: 0.7 } },
+    { model: 'm', file: 'c.md', ms: 20, category: 'ai', probabilities: { network: 0.1, webdevelopment: 0.1, security: 0.1, ai: 0.2 } },
+  ];
+  const records = parseRecords(lines.map((r) => JSON.stringify(r) + '\n').join(''));
+  const result = scoreRecords(records, answers, tags, { ...limits, thresholds: [0.5] });
+
+  assert.equal(result.scored, 3);
+  assert.equal(result.meanMs, 20);
+  assert.deepEqual(result.top1, { right: 1, total: 2 });
+  assert.deepEqual(result.top3, { right: 2, total: 2 });
+  assert.deepEqual(result.sure, { right: 1, total: 1 });
+  assert.deepEqual(result.unsure, { right: 0, total: 1 });
+  assert.deepEqual(result.category, { right: 2, total: 2 });
+
+  // Saved with another tags file.
+  assert.throws(() => scoreRecords(records, answers, { ...tags, cloud: null }, { ...limits, thresholds: [0.5] }), /no saved probability for tag "cloud"/);
+});
+
+test('askNotes() skips a note that fails and keeps the others', async () => {
+  const fake = fakeClient();
+  const client = {
+    systemone: async (request: SystemOneRequest) => {
+      if (request.state === notes[1]!.body) {
+        throw new Error('Context size has been exceeded');
+      }
+
+      return fake.systemone(request);
+    },
+  };
+  const failed: string[] = [];
+  const saved: string[] = [];
+
+  const records = await askNotes(new DecisionTagger({ model: 'fake', client }), notes, tags, {
+    onRecord: (r) => void saved.push(r.file),
+    onError: (note) => failed.push(note.file),
+  });
+
+  assert.deepEqual(failed, ['css-grid.md']);
+  assert.deepEqual(saved, ['chatbot-xss.md', 'dns.md', 'phishing.md']);
+  assert.equal(records.length, 3);
 });

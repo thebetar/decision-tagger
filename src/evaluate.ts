@@ -3,6 +3,7 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { parseNote } from './note.ts';
 import { pickTags, type DecisionTagger, type Tags } from './tagger.ts';
 
 export interface Counts {
@@ -20,38 +21,6 @@ export interface Note {
 
 // A labels file: slug (the file name without .md) -> the right answers.
 export type Labels = Record<string, { topics: string[]; type?: string }>;
-
-// Splits "---\n...\n---\n" frontmatter off a note and reads its `tags:` list
-// (a "tags:" line followed by "- a" lines). Not a full YAML parser.
-export function parseNote(source: string): { tags: string[]; body: string } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(source);
-
-  if (!match) {
-    return { tags: [], body: source };
-  }
-
-  const frontmatter = match[1] ?? '';
-  const tags: string[] = [];
-  let inTags = false;
-
-  for (const line of frontmatter.split(/\r?\n/)) {
-    if (/^tags:\s*$/.test(line)) {
-      inTags = true;
-      continue;
-    }
-
-    const item = /^\s*-\s+(.+?)\s*$/.exec(line);
-
-    if (inTags && item?.[1]) {
-      const name = item[1].replace(/^["']|["']$/g, '').replace(/^#/, '');
-      tags.push(name);
-    } else {
-      inTags = false;
-    }
-  }
-
-  return { tags, body: source.slice(match[0].length) };
-}
 
 export function count(expected: string[], predicted: string[]): Counts {
   const want = new Set(expected);
@@ -85,7 +54,16 @@ export async function loadNotes(folder: string, tags: Tags, labels?: Labels): Pr
       continue;
     }
 
-    const { tags: noteTags, body } = parseNote(await readFile(join(folder, file), 'utf8'));
+    const source = await readFile(join(folder, file), 'utf8');
+    let parsed;
+
+    try {
+      parsed = parseNote(source);
+    } catch (error) {
+      throw new Error(`${file}: the frontmatter is not valid YAML: ${error instanceof Error ? error.message : error}`);
+    }
+
+    const { tags: noteTags, body } = parsed;
     const answerKey = label ? label.topics : noteTags;
     const expected = answerKey.filter((t) => t in tags);
 
@@ -95,56 +73,174 @@ export async function loadNotes(folder: string, tags: Tags, labels?: Labels): Pr
   return notes;
 }
 
-// Tags every note and compares with its expected tags, at each of the given
-// thresholds: the model is asked once per note, and its probabilities are
-// scored at every threshold. With `types`, it also asks which type each note
-// is. The model is warmed up first, so loading it is not counted in the time.
-export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags, types?: Tags, thresholds = [tagger.threshold]) {
-  const byThreshold = thresholds.map((threshold) => {
-    const perTag: Record<string, Counts> = {};
+// What a model answered for one note. Everything that is scored comes from
+// these, so saved records can be scored again without running the model.
+export interface NoteRecord {
+  model: string;
+  file: string;
+  probabilities: Record<string, number>; // per tag
+  type?: string; // the answer to the type question
+  category?: string; // the tag picked by one choice question over all tags
+  ms: number; // for the tags, and the type if asked
+  categoryMs?: number;
+  maxChars?: number;
+  criteria?: boolean;
+}
 
-    for (const t of Object.keys(tags)) {
-      perTag[t] = { tp: 0, fp: 0, fn: 0 };
-    }
+export interface AskOptions {
+  types?: Tags; // also ask which type each note is
+  category?: boolean; // also ask for the best tag as one choice question
+  onRecord?: (record: NoteRecord) => void | Promise<void>; // called after every note, e.g. to save it
+  onError?: (note: Note, error: unknown) => void; // the note is skipped
+}
 
-    return { threshold, total: { tp: 0, fp: 0, fn: 0 }, perTag };
-  });
-
-  // confusion[expected][predicted] = number of notes
-  const confusion: Record<string, Record<string, number>> = {};
-  let typeCorrect = 0;
-  let typeTotal = 0;
+// Asks the model about every note. It is warmed up first, so loading it is not
+// counted in the time. A note that fails is reported and skipped; a failed
+// warm-up (no Ollama, no model) throws.
+export async function askNotes(tagger: DecisionTagger, notes: Note[], tags: Tags, options: AskOptions = {}): Promise<NoteRecord[]> {
+  const records: NoteRecord[] = [];
 
   await tagger.warmUp();
 
-  let ms = 0;
-
   for (const note of notes) {
-    const start = performance.now();
-    const results = await tagger.tag(note.body, tags);
+    let record: NoteRecord;
 
-    let predictedType: string | undefined;
+    try {
+      const start = performance.now();
+      const results = await tagger.tag(note.body, tags);
+      const type = options.types && note.expectedType ? (await tagger.choose(note.body, options.types)).choice : undefined;
+      const ms = performance.now() - start;
 
-    if (types && note.expectedType) {
-      predictedType = (await tagger.choose(note.body, types)).choice;
+      record = {
+        model: tagger.model,
+        file: note.file,
+        probabilities: Object.fromEntries(results.map((r) => [r.tag, r.probability])),
+        type,
+        ms,
+        maxChars: tagger.maxChars,
+        criteria: tagger.criteria,
+      };
+
+      if (options.category) {
+        const categoryStart = performance.now();
+        record.category = (await tagger.choose(note.body, tags)).choice;
+        record.categoryMs = performance.now() - categoryStart;
+      }
+    } catch (error) {
+      options.onError?.(note, error);
+      continue;
     }
 
-    ms += performance.now() - start;
+    records.push(record);
+    await options.onRecord?.(record);
+  }
 
-    if (predictedType && note.expectedType) {
-      typeTotal++;
+  return records;
+}
 
-      if (predictedType === note.expectedType) {
-        typeCorrect++;
+// Reads records saved as one JSON object per line.
+export function parseRecords(source: string): NoteRecord[] {
+  return source
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line) as NoteRecord);
+}
+
+export interface ScoreOptions {
+  thresholds: number[];
+  maxTags: number;
+  minTags: number;
+}
+
+interface Tally {
+  right: number;
+  total: number;
+}
+
+// The top tag counts as sure from this probability on.
+export const SURE = 0.95;
+
+// Scores one model's records against the notes' answer key.
+export function scoreRecords(records: NoteRecord[], notes: Note[], tags: Tags, { thresholds, maxTags, minTags }: ScoreOptions) {
+  const names = Object.keys(tags);
+  const byFile = new Map(notes.map((n) => [n.file, n]));
+
+  const byThreshold = thresholds.map((threshold) => ({
+    threshold,
+    total: { tp: 0, fp: 0, fn: 0 } as Counts,
+    perTag: Object.fromEntries(names.map((t) => [t, { tp: 0, fp: 0, fn: 0 }])) as Record<string, Counts>,
+    applied: 0, // tags applied, over all notes
+    nonePassed: 0, // notes where no tag reached the threshold
+  }));
+
+  // These only count notes that have an answer.
+  const top1: Tally = { right: 0, total: 0 };
+  const top3: Tally = { right: 0, total: 0 };
+  const sure: Tally = { right: 0, total: 0 };
+  const unsure: Tally = { right: 0, total: 0 };
+  const category: Tally = { right: 0, total: 0 };
+  const type: Tally = { right: 0, total: 0 };
+
+  // confusion[expected][predicted] = number of notes
+  const confusion: Record<string, Record<string, number>> = {};
+  let ms = 0;
+  let categoryMs = 0;
+  let scored = 0;
+
+  function add(tally: Tally, right: boolean): void {
+    tally.total++;
+    tally.right += right ? 1 : 0;
+  }
+
+  for (const record of records) {
+    const note = byFile.get(record.file);
+
+    if (!note) {
+      continue; // not in the folder or the labels
+    }
+
+    const results = names
+      .map((tag) => {
+        const probability = record.probabilities[tag];
+
+        if (probability === undefined) {
+          throw new Error(`${record.file}: no saved probability for tag "${tag}". Use the tags file of that run.`);
+        }
+
+        return { tag, probability, applied: false, forced: false };
+      })
+      .sort((a, b) => b.probability - a.probability);
+
+    scored++;
+    ms += record.ms;
+    categoryMs += record.categoryMs ?? 0;
+
+    const best = results[0];
+
+    if (best && note.expected.length > 0) {
+      const right = note.expected.includes(best.tag);
+
+      add(top1, right);
+      add(top3, results.slice(0, 3).some((r) => note.expected.includes(r.tag)));
+      add(best.probability >= SURE ? sure : unsure, right);
+
+      if (record.category !== undefined) {
+        add(category, note.expected.includes(record.category));
       }
+    }
 
-      confusion[note.expectedType] ??= {};
-      const row = confusion[note.expectedType]!;
-      row[predictedType] = (row[predictedType] ?? 0) + 1;
+    if (record.type !== undefined && note.expectedType) {
+      add(type, record.type === note.expectedType);
+
+      const row = (confusion[note.expectedType] ??= {});
+      row[record.type] = (row[record.type] ?? 0) + 1;
     }
 
     for (const score of byThreshold) {
-      const applied = pickTags(results, score.threshold, tagger.maxTags, tagger.minTags);
+      const applied = pickTags(results, score.threshold, maxTags, minTags);
+
+      score.applied += applied.length;
+      score.nonePassed += best && best.probability >= score.threshold ? 0 : 1;
 
       const c = count(note.expected, applied);
       score.total.tp += c.tp;
@@ -166,7 +262,17 @@ export async function evaluate(tagger: DecisionTagger, notes: Note[], tags: Tags
     }
   }
 
-  const meanMs = notes.length > 0 ? ms / notes.length : 0;
-
-  return { byThreshold, meanMs, typeCorrect, typeTotal, confusion };
+  return {
+    scored,
+    byThreshold,
+    top1,
+    top3,
+    sure,
+    unsure,
+    category,
+    type,
+    confusion,
+    meanMs: ms / Math.max(scored, 1),
+    meanCategoryMs: categoryMs / Math.max(category.total, 1),
+  };
 }
