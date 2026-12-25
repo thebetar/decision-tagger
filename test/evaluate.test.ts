@@ -1,17 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { count, parseNote, scores } from '../src/evaluate.ts';
+import { count, scores } from '../src/evaluate.ts';
 import { jsxToText, parseBlogs } from '../scripts/export-blogs.ts';
-
-test('parseNote reads the tags list and strips the frontmatter', () => {
-  const note = '---\ntitle: x\ntags:\n  - ai\n  - "network"\ndate: 2026-01-01\n---\n# Body\ntext\n';
-
-  assert.deepEqual(parseNote(note), { tags: ['ai', 'network'], body: '# Body\ntext\n' });
-});
-
-test('parseNote without frontmatter returns the whole text', () => {
-  assert.deepEqual(parseNote('just text'), { tags: [], body: 'just text' });
-});
 
 test('count and micro scores', () => {
   assert.deepEqual(count(['a', 'b'], ['b', 'c']), { tp: 1, fp: 1, fn: 1 });

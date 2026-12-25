@@ -1,0 +1,14 @@
+{
+  // `npm run build`: plain JavaScript in dist/, because Node does not run .ts
+  // files from inside node_modules.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "dist",
+    "declaration": true,
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["src"],
+  "exclude": ["src/eval.ts", "src/evaluate.ts"]
+}

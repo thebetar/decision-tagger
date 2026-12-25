@@ -39,6 +39,8 @@ npm install
 [examples/tags.json](examples/tags.json) is a full example with 13 tags.
 
 **2. The text file:** any text or Markdown file, such as [pihole.md](examples/notes/pihole.md).
+YAML frontmatter at the top is not sent to the model, so tags that a note already has
+do not give the answer away.
 
 **3. Run it:**
 
@@ -46,11 +48,15 @@ npm install
 node src/cli.ts --tags examples/tags.json examples/notes/pihole.md
 ```
 
+Every applied tag is printed with its probability. `✓` means it reached the threshold, `~`
+that it did not and is only there because of `--min-tags`:
+
 ```
 ✓ 0.917  network
 ✓ 0.913  selfhosting
-✓ 0.867  hardware
 ```
+
+(Example numbers, to show the format.)
 
 ## CLI
 
@@ -71,6 +77,8 @@ cat summary.txt | node src/cli.ts --tags examples/tags.json --all --json
 | `--max-tags <n>` | `3` | apply at most n tags, the most likely ones |
 | `--min-tags <n>` | `1` | apply at least n tags, even below the threshold |
 | `--max-chars <n>` | | cut the text first (for models with a short context) |
+| `--criteria` | | experimental: send the "; not ..." part of a description as the meaning of "no" |
+| `--timeout <s>` | `120` | give up on a request after s seconds |
 | `-a, --all` | | show every tag, not only the applied ones |
 | `--json` | | print JSON |
 
@@ -78,8 +86,12 @@ Set `OLLAMA_HOST` if Ollama does not run on `http://127.0.0.1:11434`.
 
 ## Library
 
+```sh
+npm install github:thebetar/decision-tagger
+```
+
 ```ts
-import { DecisionTagger, loadTags } from './src/tagger.ts';
+import { DecisionTagger, loadTags } from 'decision-tagger';
 
 const tagger = new DecisionTagger(); // tev1:4b, threshold 0.8
 
@@ -89,7 +101,7 @@ const tags = await tagger.tag(text, ['network', 'ai']);
 // or a tags file, with descriptions
 const fromFile = await tagger.tag(text, await loadTags('examples/tags.json'));
 
-// [{ tag: 'network', probability: 0.93, applied: true }, ...] highest first
+// [{ tag: 'network', probability: 0.93, applied: true, forced: false }, ...] highest first
 
 // exactly one of several options: one choice question
 const type = await tagger.choose(text, { explainer: 'explains how something works', story: null });
@@ -99,8 +111,9 @@ const type = await tagger.choose(text, { explainer: 'explains how something work
 Constructor options: `model` (default `tev1:4b`), `host`, `threshold` (default 0.8),
 `maxTags` (default 3: of the tags at or above the threshold, only the 3 most likely
 are applied), `minTags` (default 1: if no tag passes, the most likely one is applied
-anyway), `maxChars` and `keepAlive` (how long Ollama keeps the model loaded, e.g. `'10m'`;
-the CLI uses 10 minutes). `tag()` takes a `string[]` or a `{ name: description | null }` map and
+anyway, with `forced: true`), `maxChars`, `criteria`, `timeoutMs` (default 2 minutes) and `keepAlive` (how long Ollama keeps the model loaded, e.g. `'10m'`;
+the CLI uses 10 minutes). `tag()` sends the text as it is: use the CLI, or strip
+frontmatter yourself. It takes a `string[]` or a `{ name: description | null }` map and
 returns every tag with its probability (multi-label: one yes/no question per tag;
 over 64 tags are split into several requests). `choose()` takes 2–26 options.
 
@@ -151,6 +164,10 @@ one right category, so every extra tag counts as wrong, even a reasonable one.
 
 - **A higher threshold gives fewer but better tags.** For tev1:4b, going from 0.3 to 0.95
   lifts precision from 50% to 79% and lowers recall from 92% to 81%.
+- **Only the top tag does at least as well here.** With `--max-tags 1 --min-tags 1` every
+  note gets one tag, so F1 equals "right category first": 78%, 80% and 84%. That beats 0.8
+  for every model. This key has one category per note, so it cannot show whether a second
+  or third tag is useful.
 - **Nemotron is pickier.** At 0.3 it applies 1.3 tags per note, where the tev1 models
   apply about 2, and its F1 changes much less with the threshold.
 - **At a high threshold often nothing passes.** The top tag is then applied anyway
@@ -189,6 +206,20 @@ tev1:4b is then right 90% of the time, but leaves 60 of the 130 notes without a 
 | tev1:4b | 66% | 80% |
 | nemotron-3.5-decision | 72% | 84% |
 
+### Run it on your own notes
+
+```sh
+# one run per model: every answer is saved, note by note
+node src/eval.ts --tags tags.json notes/ --choose --save run.jsonl
+
+# score the same answers again, at other thresholds or with another --labels file
+node src/eval.ts --tags tags.json notes/ --from run.jsonl --thresholds 0.3,0.5,0.8,0.95
+```
+
+The answer key is the `tags:` in each note's frontmatter, or a `--labels` file. The output
+has every number in the tables above. `--choose` also asks for the best tag as one choice
+question, to compare with the yes/no questions. `--criteria` tests the other way of asking.
+
 **Good to know:**
 
 - Nemotron got at most 1000 characters per note (less for 8 notes that did not fit) and
@@ -218,6 +249,7 @@ tev1:4b is then right 90% of the time, but leaves 60 of the 130 notes without a 
 ```sh
 npm test            # no Ollama needed: mock notes and canned responses in test/fixtures
 npm run typecheck
+npm run build     # JavaScript in dist/, also done by npm install
 ```
 
 MIT license.
